@@ -14,6 +14,8 @@ class Camera:
     print(f"Opening {cam_type_state} at {camera_id}")
 
     self.cap = cv.VideoCapture(camera_id)
+    if cam_type_state == "narrowRoadCameraState" and str(camera_id).startswith("/dev/video"):
+      self.cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
 
     self.cap.set(cv.CAP_PROP_FRAME_WIDTH, 1280.0)
     self.cap.set(cv.CAP_PROP_FRAME_HEIGHT, 720.0)
@@ -32,8 +34,6 @@ class Camera:
       ret, frame = self.cap.read()
       if not ret:
         break
-      # Rotate the frame 180 degrees (flip both axes)
-      frame = cv.flip(frame, -1)
       yuv = Camera.bgr2nv12(frame)
       yield yuv.data.tobytes()
     self.cap.release()

@@ -49,7 +49,10 @@ Panda *connect(std::string serial) {
     panda->set_can_fd_auto(i, true);
   }
 
-  if (!panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
+  // Koala has its own firmware and is positively identified by its KOAL
+  // hardware record. Panda's signed-firmware comparison does not apply to it.
+  if (requires_panda_firmware_signature(panda->is_koala()) &&
+      !panda->up_to_date() && !getenv("BOARDD_SKIP_FW_CHECK")) {
     throw std::runtime_error("Panda firmware out of date. Run pandad.py to update.");
   }
 

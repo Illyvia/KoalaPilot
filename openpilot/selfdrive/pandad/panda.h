@@ -26,6 +26,10 @@
 
 #define PANDA_BUS_OFFSET 4
 
+constexpr bool requires_panda_firmware_signature(bool is_koala) {
+  return !is_koala;
+}
+
 struct __attribute__((packed)) can_header {
   uint8_t reserved : 1;
   uint8_t bus : 3;

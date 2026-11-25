@@ -12,7 +12,7 @@ from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.realtime import config_realtime_process
-from openpilot.common.transformations.model import dmonitoringmodel_intrinsics
+from openpilot.common.transformations.model import DM_INPUT_SIZE, dmonitoringmodel_intrinsics
 from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.file_chunker import open_file_chunked
@@ -133,7 +133,18 @@ def main():
 
     if model_transform is None:
       cam = _os_fisheye if buf.width == _os_fisheye.width else _ar_ox_fisheye
-      model_transform = np.linalg.inv(np.dot(dmonitoringmodel_intrinsics, np.linalg.inv(cam.intrinsics))).astype(np.float32)
+      if (buf.width, buf.height) == (cam.width, cam.height):
+        model_transform = (cam.intrinsics @ np.linalg.inv(dmonitoringmodel_intrinsics)).astype(np.float32)
+      else:
+        # Place the center of a forward-facing webcam in the model's left driver region.
+        model_width, model_height = DM_INPUT_SIZE
+        scale = buf.height / (model_height / 2)
+        driver_x, driver_y = model_width / 3, model_height * 0.35
+        model_transform = np.array([
+          [scale, 0, buf.width / 2 - scale * driver_x],
+          [0, scale, buf.height / 2 - scale * driver_y],
+          [0, 0, 1],
+        ], dtype=np.float32)
 
     sm.update(0)
     if sm.updated["extrinsicsCalibration"]:

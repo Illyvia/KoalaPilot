@@ -4,6 +4,7 @@
 
 #include "common/tests/native_test.h"
 #include "selfdrive/pandad/koala_device.h"
+#include "selfdrive/pandad/panda.h"
 #include "selfdrive/pandad/panda_comms.h"
 
 
@@ -61,10 +62,16 @@ void test_truncated_koala_record() {
   CHECK(!KoalaDevice::probe(handle).has_value());
 }
 
+void test_koala_skips_panda_firmware_signature() {
+  CHECK(!requires_panda_firmware_signature(true));
+  CHECK(requires_panda_firmware_signature(false));
+}
+
 void test_koala_device() {
   test_valid_hardware_record();
   test_non_koala_record();
   test_truncated_koala_record();
+  test_koala_skips_panda_firmware_signature();
 }
 
 int main() {
