@@ -24,8 +24,9 @@ transport.
   Koala. A Koala firmware version without a valid hardware record also blocks
   the Panda update path.
 - Koala implements three MCP2518FD controllers and three MCP2562FD transceivers.
-- Native USB control and bulk endpoints are now wired into `pandad`; USB bulk
-  CAN transfer has not yet been verified end-to-end on a physical Koala PCB.
+- Native USB control and bulk endpoints are wired into `pandad`. Parked testing
+  recorded valid CAN reception from the physical Koala. Sustained transport and
+  failure-mode validation are still pending.
 - On-road alerts use bundled ElevenLabs voice prompts for engagement, lane
   changes, and takeover requests. Speech is generated ahead of time and mixed
   with the existing alert tones, so no network or API key is required in-car.
@@ -42,6 +43,18 @@ transport.
   announcements per upcoming turn: an advance instruction and a near-turn
   `Now turn ... onto ...` instruction. Navigation speech cannot interrupt
   takeover or immediate-warning prompts.
+
+## November 28, 2026 — Initial CR‑V lane-centering milestone
+
+During an in-vehicle test, the user reported that KoalaPilot engaged and kept
+the Honda CR‑V centered in its lane. The local drive logs also recorded active
+lateral control. This is a preliminary milestone for the Koala and KoalaPilot
+setup.
+
+Further controlled testing is needed to establish repeatability, including CAN
+and model timing, motion-estimator consistency, driver monitoring, driver
+override, and disengagement. Broader operating conditions and failure modes
+still need validation.
 
 ## Compatibility plan
 

@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "transport": "usb",
+  "bind": "127.0.0.1",
+  "port": 8766,
+  "pairing_key_file": "~/.config/koala-motion/motion.key",
+  "phone_to_device": [
+    [0, 0, -1],
+    [1, 0, 0],
+    [0, -1, 0]
+  ]
+}

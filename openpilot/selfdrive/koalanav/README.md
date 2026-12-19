@@ -27,7 +27,7 @@ The provider prepares two ElevenLabs prompts for each of the next two maneuvers:
 - An advance prompt, such as `Turn left ahead onto Main Street.`
 - A near-turn prompt, such as `Now turn left onto Main Street.`
 
-Speech generation runs in background threads and is cached by voice, model, and exact text under the KoalaPilot download cache. `soundd` loads only validated mono, 48 kHz, signed 16-bit WAV files from that cache. Navigation prompts have lower interruption priority than gear, lane-change, takeover, and immediate-warning speech. A network interruption therefore cannot suppress a safety alert, and a previously generated direction remains usable offline.
+KoalaNav generates both prompts with Eleven v4, voice `Eb88RF3BZ65kBflONnAA`, and the `[speedy]` pacing tag. Speech generation runs in background threads and is cached by voice, model, pacing tag, and exact text under the KoalaPilot download cache. `soundd` loads only validated mono, 48 kHz, signed 16-bit WAV files from that cache. Navigation prompts have lower interruption priority than gear, lane-change, takeover, and immediate-warning speech. A network interruption therefore cannot suppress a safety alert, and a previously generated direction from the current speech configuration remains usable offline.
 
 ElevenLabs returns MP3 audio; `ffmpeg` must be installed so the provider can create the WAV format required by `soundd`.
 
@@ -35,7 +35,7 @@ On Ubuntu, install it once with `sudo apt-get install ffmpeg`.
 
 ## Configuration
 
-Credentials are never committed or written to logs. The processes read `MAPBOX_ACCESS_TOKEN`, `ELEVENLABS_API_KEY`, and `ELEVENLABS_VOICE_ID` from the environment first. They can alternatively read the non-logged `MapboxAccessToken`, `ElevenLabsApiKey`, and `ElevenLabsVoiceId` parameters.
+Credentials are never committed or written to logs. The provider reads `MAPBOX_ACCESS_TOKEN` and `ELEVENLABS_API_KEY` from the environment first. It can alternatively read the non-logged `MapboxAccessToken` and `ElevenLabsApiKey` parameters.
 
 To import existing environment credentials into the persistent, non-logged parameters:
 
@@ -48,7 +48,6 @@ p = Params()
 for environment_name, param_name in (
   ("MAPBOX_ACCESS_TOKEN", "MapboxAccessToken"),
   ("ELEVENLABS_API_KEY", "ElevenLabsApiKey"),
-  ("ELEVENLABS_VOICE_ID", "ElevenLabsVoiceId"),
 ):
   value = os.environ.get(environment_name)
   if value:
@@ -56,7 +55,13 @@ for environment_name, param_name in (
 PY
 ```
 
-Set a destination with decimal latitude and longitude:
+In the fullscreen desktop UI, open **Settings → KoalaNav**, enable KoalaNav, and select **Set destination** while stopped. Enter a street address, select the correct city and state in the results, and choose **Start guidance**. Live guidance waits for GPS and the on-road provider. **End route** clears the trip.
+
+While stopped, open **Settings → KoalaNav → Passenger phone**. Connect the phone and KoalaPilot to the same private Wi-Fi network or hotspot and scan the QR code. The passenger can search for and select a new destination from the phone while the vehicle is moving. To revoke the link, reopen the pairing screen while stopped and choose **Stop sharing**. The link expires after four hours, when the UI exits, or when KoalaNav is turned off. The passenger page uses the local network and does not need a Mapbox token on the phone.
+
+Address search uses the configured Mapbox token. The selected destination from the UI is stored in shared memory for the current KoalaPilot session and cleared at manager startup.
+
+The development CLI also accepts decimal latitude and longitude:
 
 ```bash
 .venv/bin/python - <<'PY'

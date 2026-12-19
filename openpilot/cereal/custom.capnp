@@ -98,10 +98,20 @@ struct KoalaNavPlan @0xf35cc4560bbf6ec2 {
   }
 }
 
-struct CustomReserved3 @0xda96579883444c35 {
+struct KoalaPhoneImuState @0xda96579883444c35 {
+  connected @0 :Bool;
 }
 
-struct CustomReserved4 @0x80ae746ee2596b11 {
+struct KoalaPhoneLocation @0x80ae746ee2596b11 {
+  latitude @0 :Float64;
+  longitude @1 :Float64;
+  horizontalAccuracy @2 :Float32;
+  speed @3 :Float32 = -1;       # m/s, negative when unavailable
+  bearingDeg @4 :Float32 = -1;  # course over ground, degrees clockwise from true north
+  speedAccuracy @5 :Float32 = -1;
+  bearingAccuracy @6 :Float32 = -1;
+  unixTimestampMillis @7 :Int64;
+  fixMonoTime @8 :UInt64;       # original fix time aligned to the receiver's monotonic clock
 }
 
 struct CustomReserved5 @0xa5cd762cd951a455 {

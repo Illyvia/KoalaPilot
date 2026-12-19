@@ -11,7 +11,7 @@ from openpilot.selfdrive.ui.onroad.koalanav_renderer import KoalaNavRenderer
 from openpilot.selfdrive.ui.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
+from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, get_device_camera_config, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 
 OpState = log.SelfdriveState.OpenpilotState
@@ -132,7 +132,7 @@ class AugmentedRoadView(CameraView):
     # Update device camera if not already set
     sm = ui_state.sm
     if not self.device_camera and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
-      self.device_camera = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      self.device_camera = get_device_camera_config(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))
 
     # Check if camera calibration data is available and valid
     if not (sm.updated["extrinsicsCalibration"] and sm.valid['extrinsicsCalibration']):
@@ -154,6 +154,7 @@ class AugmentedRoadView(CameraView):
   def _calc_frame_matrix(self, rect: rl.Rectangle) -> np.ndarray:
     # Check if we can use cached matrix
     cache_key = (
+      self.device_camera,
       ui_state.sm.recv_frame['extrinsicsCalibration'],
       self._content_rect.width,
       self._content_rect.height,
@@ -165,7 +166,8 @@ class AugmentedRoadView(CameraView):
     # Get camera configuration
     device_camera = self.device_camera or DEFAULT_DEVICE_CAMERA
     is_wide_camera = self.stream_type == WIDE_CAM
-    intrinsic = device_camera.wide_road.intrinsics if is_wide_camera else device_camera.narrow_road.intrinsics
+    camera = device_camera.wide_road if is_wide_camera else device_camera.narrow_road
+    intrinsic = camera.intrinsics
     calibration = self.view_from_wide_calib if is_wide_camera else self.view_from_calib
     zoom = 2.0 if is_wide_camera else 1.1
 
@@ -176,7 +178,7 @@ class AugmentedRoadView(CameraView):
     # Calculate center points and dimensions
     x, y = self._content_rect.x, self._content_rect.y
     w, h = self._content_rect.width, self._content_rect.height
-    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
+    cx, cy = camera.width / 2, camera.height / 2
 
     # Ensure zoom views the whole area
     zoom = max(zoom, w / (2 * cx), h / (2 * cy))

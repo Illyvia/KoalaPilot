@@ -210,6 +210,9 @@ class GuiApplication:
     self._fallback_fonts: dict[str, rl.Font] = {}
     self._width = width if width is not None else GuiApplication._default_width()
     self._height = height if height is not None else GuiApplication._default_height()
+    if PC:
+      self._width = int(os.getenv("DESKTOP_UI_WIDTH", self._width))
+      self._height = int(os.getenv("DESKTOP_UI_HEIGHT", self._height))
 
     if PC and os.getenv("SCALE") is None:
       self._scale = self._calculate_auto_scale()
@@ -223,6 +226,7 @@ class GuiApplication:
     self._scaled_height += self._scaled_height % 2
 
     self._render_texture: rl.RenderTexture | None = None
+    self.enable_frame_capture = False
     self._burn_in_shader: rl.Shader | None = None
     self._ffmpeg_proc: subprocess.Popen | None = None
     self._ffmpeg_queue: queue.Queue | None = None
@@ -282,13 +286,24 @@ class GuiApplication:
       atexit.register(self.close)
 
       flags = rl.ConfigFlags.FLAG_MSAA_4X_HINT
+      desktop_fullscreen = PC and os.getenv("DESKTOP_UI_FULLSCREEN") == "1"
+      desktop_monitor = os.getenv("DESKTOP_UI_MONITOR") if PC else None
+      if desktop_fullscreen and desktop_monitor is None:
+        flags |= rl.ConfigFlags.FLAG_FULLSCREEN_MODE
       if ENABLE_VSYNC:
         flags |= rl.ConfigFlags.FLAG_VSYNC_HINT
       rl.set_config_flags(flags)
 
       rl.init_window(self._scaled_width, self._scaled_height, title)
+      if desktop_monitor is not None:
+        monitor = int(desktop_monitor)
+        position = rl.get_monitor_position(monitor)
+        rl.set_window_position(int(position.x), int(position.y))
+        if desktop_fullscreen:
+          rl.set_window_monitor(monitor)
+          rl.toggle_fullscreen()
 
-      needs_render_texture = self._scale != 1.0 or BURN_IN_MODE or RECORD
+      needs_render_texture = self._scale != 1.0 or BURN_IN_MODE or RECORD or self.enable_frame_capture
       if self._scale != 1.0:
         rl.set_mouse_scale(1 / self._scale, 1 / self._scale)
       if needs_render_texture:
@@ -585,6 +600,15 @@ class GuiApplication:
   @property
   def mouse_events(self) -> list[MouseEvent]:
     return self._mouse_events
+
+  def append_mouse_events(self, events: list[MouseEvent]) -> None:
+    if events:
+      self._mouse_events.extend(events)
+      self._last_mouse_event = events[-1]
+
+  @property
+  def frame_capture_texture(self):
+    return self._render_texture.texture if self._render_texture is not None else None
 
   @property
   def last_mouse_event(self) -> MouseEvent:

@@ -1,0 +1,15 @@
+CODE_SIGN_STYLE = Automatic
+CURRENT_PROJECT_VERSION = 6
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = Koala Motion
+INFOPLIST_KEY_NSLocalNetworkUsageDescription = Send live motion readings to your computer over the local network.
+INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = Send your current location to your paired computer for KoalaNav directions while Koala Motion is in use.
+INFOPLIST_KEY_NSMotionUsageDescription = Record accelerometer and gyroscope readings for sensor diagnostics.
+INFOPLIST_KEY_UILaunchScreen_Generation = YES
+IPHONEOS_DEPLOYMENT_TARGET = 17.0
+MARKETING_VERSION = 1.4
+PRODUCT_BUNDLE_IDENTIFIER = com.koalapilot.motion
+PRODUCT_NAME = $(TARGET_NAME)
+SUPPORTED_PLATFORMS = iphoneos iphonesimulator
+SWIFT_VERSION = 5.0
+TARGETED_DEVICE_FAMILY = 1

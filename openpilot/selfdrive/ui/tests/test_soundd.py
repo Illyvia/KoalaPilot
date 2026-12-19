@@ -33,7 +33,8 @@ class TestSoundd(OpenpilotTestCase):
   def test_voice_prompt_alert_transitions(self):
     assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.warningImmediate) == "take_over_immediately"
     assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.warningSoft) == "take_control"
-    assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.engage) == "openpilot_engaged"
+    assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.engage) is None
+    assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.disengage) is None
     assert voice_prompt_for_alert(AudibleAlert.warningImmediate, AudibleAlert.warningImmediate) is None
 
   def test_voice_prompt_lane_change_transitions(self):
@@ -56,7 +57,7 @@ class TestSoundd(OpenpilotTestCase):
 
   def test_first_runtime_gear_reading_is_silent(self):
     class FakeSubMaster(dict):
-      updated = {'selfdriveState': False, 'modelV2': False, 'carState': True}
+      updated = {'selfdriveState': False, 'modelV2': False, 'carState': True, 'extrinsicsCalibration': False}
 
     soundd = Soundd()
     sm = FakeSubMaster(carState=SimpleNamespace(gearShifter=SimpleNamespace(raw=GearShifter.park)))
@@ -83,7 +84,7 @@ class TestSoundd(OpenpilotTestCase):
     soundd = Soundd()
     soundd.update_voice_prompt("lane_change_left")
     soundd.update_voice_prompt("take_over_immediately")
-    soundd.update_voice_prompt("openpilot_engaged")
+    soundd.update_voice_prompt("calibrating_camera")
     assert soundd.current_voice_prompt == "take_over_immediately"
 
   def test_cached_navigation_voice_plays_but_cannot_interrupt_takeover(self, mocker):

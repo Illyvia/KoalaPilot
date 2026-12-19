@@ -8,14 +8,42 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from openpilot.selfdrive.koalanav.planner import Coordinate, Maneuver, haversine_distance, signed_bearing_delta
+from openpilot.selfdrive.koalanav.planner import Coordinate, Maneuver, haversine_distance, signed_bearing_delta, valid_coordinate
 
 
 MAPBOX_DIRECTIONS_URL = "https://api.mapbox.com/directions/v5/mapbox/driving-traffic"
+MAPBOX_GEOCODING_URL = "https://api.mapbox.com/search/geocode/v6/forward"
+ADDRESS_RESULT_LIMIT = 3
 
 
 class MapboxError(RuntimeError):
   pass
+
+
+@dataclass(frozen=True)
+class AddressMatch:
+  address: str
+  locality: str
+  coordinate: Coordinate
+
+
+def parse_mapbox_addresses(payload: dict) -> tuple[AddressMatch, ...]:
+  matches = []
+  features = payload.get("features")
+  if not isinstance(features, list):
+    raise MapboxError("Mapbox returned an invalid address list")
+  for feature in features:
+    try:
+      properties = feature["properties"]
+      longitude, latitude = feature["geometry"]["coordinates"][:2]
+      point = Coordinate(float(latitude), float(longitude))
+      address = properties.get("name") or properties.get("full_address")
+      locality = properties.get("place_formatted") or ""
+    except (KeyError, AttributeError, TypeError, ValueError):
+      continue
+    if isinstance(address, str) and address.strip() and valid_coordinate(point):
+      matches.append(AddressMatch(address.strip(), str(locality).strip(), point))
+  return tuple(matches[:ADDRESS_RESULT_LIMIT])
 
 
 @dataclass(frozen=True)
@@ -127,7 +155,40 @@ class MapboxClient:
     }
     if bearing_deg is not None and math.isfinite(bearing_deg):
       query["bearings"] = f"{bearing_deg % 360.0:.0f},45;"
-    url = f"{MAPBOX_DIRECTIONS_URL}/{coordinates}?{urllib.parse.urlencode(query)}"
+    return parse_mapbox_route(self._request(f"{MAPBOX_DIRECTIONS_URL}/{coordinates}", query))
+
+  def search_addresses(self, address: str) -> tuple[AddressMatch, ...]:
+    query = " ".join(address.replace(";", " ").split())
+    if not query or len(query) > 256 or len(query.split()) > 20:
+      raise ValueError("Enter a street address of up to 20 words.")
+    payload = self._request(MAPBOX_GEOCODING_URL, {
+      "q": query,
+      "access_token": self.access_token,
+      "types": "address",
+      "autocomplete": "false",
+      "limit": str(ADDRESS_RESULT_LIMIT),
+    })
+    return parse_mapbox_addresses(payload)
+
+  def search_destinations(self, destination: str) -> tuple[AddressMatch, ...]:
+    query = " ".join(destination.replace(";", " ").split())
+    if not query or len(query) > 256 or len(query.split()) > 20:
+      raise ValueError("Enter a place name or address of up to 20 words.")
+    try:
+      matches = parse_mapbox_addresses(self._request("https://api.mapbox.com/search/searchbox/v1/forward", {
+        "q": query,
+        "access_token": self.access_token,
+        "types": "poi,address,place",
+        "limit": str(ADDRESS_RESULT_LIMIT),
+      }))
+      if matches:
+        return matches
+    except MapboxError:
+      pass
+    return self.search_addresses(query)
+
+  def _request(self, endpoint: str, query: dict[str, str]) -> dict:
+    url = f"{endpoint}?{urllib.parse.urlencode(query)}"
     request = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "KoalaPilot/KoalaNav"})
     try:
       with urllib.request.urlopen(request, timeout=self.timeout) as response:
@@ -137,4 +198,6 @@ class MapboxClient:
       raise MapboxError(f"Mapbox request failed ({error.code}): {detail}") from error
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
       raise MapboxError(f"Mapbox request failed: {error}") from error
-    return parse_mapbox_route(payload)
+    if not isinstance(payload, dict):
+      raise MapboxError("Mapbox returned an invalid response")
+    return payload

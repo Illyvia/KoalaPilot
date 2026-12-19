@@ -5,24 +5,53 @@ import signal
 import sys
 import time
 import traceback
+from pathlib import Path
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
 import openpilot.system.sentry as sentry
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.utils import atomic_write
 from openpilot.common.params import Params, ParamKeyFlag
 from openpilot.common.text_window import TextWindow
 from openpilot.common.hardware import HARDWARE
+from openpilot.system.camerad.webcam.config import configure_local_c920x
 from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.sensord.phoneimud import configure_local_phone_imu
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
 from openpilot.common.version import get_build_metadata
 from openpilot.common.hardware.hw import Paths
+from openpilot.selfdrive.koalanav.destination import DESTINATION_KEY, trip_params
+
+
+def configure_local_mapbox_token(params: Params) -> None:
+  if os.getenv("MAPBOX_ACCESS_TOKEN") or params.get("MapboxAccessToken"):
+    return
+  try:
+    token = (Path(BASEDIR) / ".koalapilot-local" / "mapbox-token").read_text(encoding="utf-8").strip()
+  except FileNotFoundError:
+    return
+  except (OSError, UnicodeError):
+    cloudlog.warning("KoalaNav could not read its local Mapbox token file")
+    return
+  if not token.startswith("pk.") or len(token.split(".")) != 3 or any(c.isspace() for c in token):
+    cloudlog.warning("KoalaNav local Mapbox token file must contain a public token")
+    return
+  params.put("MapboxAccessToken", token, block=True)
+  if params.get("MapboxAccessToken") == token:
+    cloudlog.info("KoalaNav loaded the local Mapbox token into Params")
+  else:
+    cloudlog.warning("KoalaNav could not persist its local Mapbox token")
 
 
 def manager_init() -> None:
+  if c920x := configure_local_c920x():
+    cloudlog.info("C920x road webcam on %s with measured profile, 180-degree rotation, and OpenVINO GPU", c920x)
+  if phone_imu_profile := configure_local_phone_imu():
+    cloudlog.info("Phone IMU configured from %s", phone_imu_profile)
   save_bootlog()
 
   build_metadata = get_build_metadata()
@@ -44,6 +73,8 @@ def manager_init() -> None:
     if default_value is not None and params.get(k) is None:
       params.put(k, default_value, block=True)
 
+  configure_local_mapbox_token(params)
+
   # Create folders needed for msgq
   try:
     os.mkdir(Paths.shm_path())
@@ -51,6 +82,7 @@ def manager_init() -> None:
     pass
   except PermissionError:
     print(f"WARNING: failed to make {Paths.shm_path()}")
+  trip_params().remove(DESTINATION_KEY)
 
   # set params
   serial = HARDWARE.get_serial()

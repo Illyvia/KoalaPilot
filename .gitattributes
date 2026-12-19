@@ -19,3 +19,4 @@ openpilot/selfdrive/assets/sounds/voice/*.wav -filter -diff -merge -text
 
 openpilot/selfdrive/car/tests/test_models_segs.txt filter=lfs diff=lfs merge=lfs -text
 openpilot/common/hardware/comma/updater filter=lfs diff=lfs merge=lfs -text
+openpilot/selfdrive/assets/icons_mici/onroad/koalanav/*.png -filter -diff -merge -text

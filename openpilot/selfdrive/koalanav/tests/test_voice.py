@@ -1,9 +1,12 @@
+import io
+import json
 from pathlib import Path
 import wave
 
 import numpy as np
 
 from openpilot.selfdrive.koalanav.planner import Maneuver
+from openpilot.selfdrive.koalanav import voice
 from openpilot.selfdrive.koalanav.voice import (
   ElevenLabsSpeechCache, VoiceAnnouncementScheduler, direction_prompts, navigation_voice_cache_path,
 )
@@ -41,11 +44,26 @@ def test_scheduler_skips_early_prompt_when_route_starts_near_turn():
 
 
 def test_disabled_speech_cache_never_generates():
-  speech = ElevenLabsSpeechCache(None, None)
+  speech = ElevenLabsSpeechCache(None)
   speech.prepare("Now turn left.")
   assert not speech.enabled
   assert speech.ready_cache_key("Now turn left.") is None
   assert not speech.futures
+
+
+def test_navigation_generation_uses_preview_voice_and_pacing(mocker):
+  urlopen = mocker.patch.object(voice.urllib.request, "urlopen", side_effect=lambda *args, **kwargs: io.BytesIO(b"mp3"))
+
+  for text in direction_prompts(Maneuver.RIGHT, "Main Street"):
+    assert voice._generate_mp3("api-key", text) == b"mp3"
+    request = urlopen.call_args.args[0]
+    assert request.full_url == "https://api.elevenlabs.io/v1/text-to-speech/Eb88RF3BZ65kBflONnAA?output_format=mp3_44100_128"
+    assert json.loads(request.data) == {"model_id": "eleven_v4", "text": f"[speedy] {text}"}
+
+  speech = ElevenLabsSpeechCache("api-key")
+  cache_key = speech.cache_key("Now turn right onto Main Street.")
+  mocker.patch.object(voice, "PACING_TAG", "[slowly]")
+  assert speech.cache_key("Now turn right onto Main Street.") != cache_key
 
 
 def test_speech_cache_converts_and_reuses_wav(mocker, monkeypatch, tmp_path):
@@ -63,7 +81,7 @@ def test_speech_cache_converts_and_reuses_wav(mocker, monkeypatch, tmp_path):
       wavefile.writeframes(np.zeros(4800, dtype=np.int16).tobytes())
 
   converter = mocker.patch("openpilot.selfdrive.koalanav.voice.subprocess.run", side_effect=fake_ffmpeg)
-  speech = ElevenLabsSpeechCache("api-key", "voice-id")
+  speech = ElevenLabsSpeechCache("api-key")
   text = "Now turn left onto Main Street."
   cache_key = speech.cache_key(text)
 

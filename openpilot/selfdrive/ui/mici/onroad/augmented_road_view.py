@@ -9,13 +9,14 @@ from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
-from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
+from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall, DESKTOP_HUD
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
+from openpilot.selfdrive.ui.onroad.koalanav_renderer import KoalaNavRenderer
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import BounceFilter
-from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
+from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, get_device_camera_config, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
@@ -148,6 +149,7 @@ class AugmentedRoadView(CameraView):
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
 
     self._model_renderer = ModelRenderer()
+    self._koalanav_renderer = KoalaNavRenderer(desktop_layout=True) if DESKTOP_HUD else None
     self._hud_renderer = HudRenderer()
     self._alert_renderer = AlertRenderer()
     self._driver_state_renderer = DriverStateRenderer()
@@ -213,9 +215,18 @@ class AugmentedRoadView(CameraView):
 
     # Draw all UI overlays
     self._model_renderer.render(self._content_rect)
+    if self._koalanav_renderer is not None and self.frame is not None:
+      self._koalanav_renderer.render(self._content_rect)
 
     # Fade out bottom of overlays for looks
-    rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+    if DESKTOP_HUD:
+      content = self._content_rect
+      height = content.height * 0.28
+      source = rl.Rectangle(0, 0, self._fade_texture.width, self._fade_texture.height)
+      target = rl.Rectangle(content.x, content.y + content.height - height, content.width, height)
+      rl.draw_texture_pro(self._fade_texture, source, target, rl.Vector2(0, 0), 0, rl.WHITE)
+    else:
+      rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
 
@@ -264,7 +275,7 @@ class AugmentedRoadView(CameraView):
     # Update device camera if not already set
     sm = ui_state.sm
     if not self.device_camera and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
-      self.device_camera = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      self.device_camera = get_device_camera_config(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))
 
     # Check if camera calibration data is available and valid
     if not (sm.updated["extrinsicsCalibration"] and sm.valid['extrinsicsCalibration']):
@@ -285,6 +296,7 @@ class AugmentedRoadView(CameraView):
 
   def _calc_frame_matrix(self, rect: rl.Rectangle) -> np.ndarray:
     cache_key = (
+      self.device_camera,
       ui_state.sm.recv_frame['extrinsicsCalibration'],
       int(self._content_rect.width),
       int(self._content_rect.height),
@@ -298,7 +310,8 @@ class AugmentedRoadView(CameraView):
     # Get camera configuration
     device_camera = self.device_camera or DEFAULT_DEVICE_CAMERA
     is_wide_camera = self.stream_type == WIDE_CAM
-    intrinsic = device_camera.wide_road.intrinsics if is_wide_camera else device_camera.narrow_road.intrinsics
+    camera = device_camera.wide_road if is_wide_camera else device_camera.narrow_road
+    intrinsic = camera.intrinsics
     calibration = self.view_from_wide_calib if is_wide_camera else self.view_from_calib
     if is_wide_camera:
       zoom = 0.7 * 1.5
@@ -312,7 +325,7 @@ class AugmentedRoadView(CameraView):
 
     # Calculate center points and dimensions
     w, h = self._content_rect.width, self._content_rect.height
-    cx, cy = intrinsic[0, 2], intrinsic[1, 2]
+    cx, cy = camera.width / 2, camera.height / 2
 
     # Ensure zoom views the whole area
     zoom = max(zoom, w / (2 * cx), h / (2 * cy))
@@ -340,15 +353,20 @@ class AugmentedRoadView(CameraView):
       [0, 0, 1.0]
     ])
 
-    # built without rect.x/y so cache stays hot during scroll. ModelRenderer adds offset at draw time
+    # The overlay renderers add rect.x/y at draw time so the cache stays hot during scroll.
     video_transform = np.array([
       [zoom, 0.0, (w / 2 - x_offset) - (cx * zoom)],
       [0.0, zoom, (h / 2 - y_offset) - (cy * zoom)],
       [0.0, 0.0, 1.0]
     ])
-    self._model_renderer.set_transform(video_transform @ calib_transform)
+    self._set_road_overlay_transform(video_transform @ calib_transform)
 
     return self._cached_matrix
+
+  def _set_road_overlay_transform(self, transform: np.ndarray) -> None:
+    self._model_renderer.set_transform(transform)
+    if self._koalanav_renderer is not None:
+      self._koalanav_renderer.set_transform(transform)
 
 
 if __name__ == "__main__":

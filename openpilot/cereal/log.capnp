@@ -2634,8 +2634,8 @@ struct Event {
     koalaNavInstruction @107 :Custom.KoalaNavInstruction;
     koalaNavRoute @108 :Custom.KoalaNavRoute;
     koalaNavPlan @109 :Custom.KoalaNavPlan;
-    customReserved3 @110 :Custom.CustomReserved3;
-    customReserved4 @111 :Custom.CustomReserved4;
+    koalaPhoneImuState @110 :Custom.KoalaPhoneImuState;
+    koalaPhoneLocation @111 :Custom.KoalaPhoneLocation;
     customReserved5 @112 :Custom.CustomReserved5;
     customReserved6 @113 :Custom.CustomReserved6;
     customReserved7 @114 :Custom.CustomReserved7;

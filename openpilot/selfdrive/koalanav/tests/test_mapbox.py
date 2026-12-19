@@ -1,5 +1,6 @@
 import io
 import json
+from urllib.parse import parse_qs, urlsplit
 
 from openpilot.selfdrive.koalanav.mapbox import MapboxClient, MapboxError, parse_mapbox_route
 from openpilot.selfdrive.koalanav.planner import Coordinate, Maneuver
@@ -68,3 +69,24 @@ def test_route_with_no_turns_still_preserves_geometry():
   route = parse_mapbox_route(response)
   assert len(route.coordinates) == 3
   assert not route.steps
+
+
+def test_address_search_keeps_locality_and_valid_coordinates(mocker):
+  payload = {"features": [
+    {"properties": {"name": "1200 Main Street"}, "geometry": {"coordinates": [-88.0, 185]}},
+    {"properties": {"name": "1200 Main Street", "place_formatted": "Springfield, Illinois"},
+     "geometry": {"coordinates": [-89.66, 39.78]}},
+  ]}
+  response = io.BytesIO(json.dumps(payload).encode())
+  urlopen = mocker.patch("openpilot.selfdrive.koalanav.mapbox.urllib.request.urlopen", return_value=response)
+
+  match, = MapboxClient("test-token").search_addresses(" 1200 Main Street; Springfield ")
+  url = urlsplit(urlopen.call_args.args[0].full_url)
+  query = parse_qs(url.query)
+  assert url.path == "/search/geocode/v6/forward"
+  assert query["q"] == ["1200 Main Street Springfield"]
+  assert query["types"] == ["address"]
+  assert "permanent" not in query
+  assert match.address == "1200 Main Street"
+  assert match.locality == "Springfield, Illinois"
+  assert match.coordinate == Coordinate(39.78, -89.66)

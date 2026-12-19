@@ -15,6 +15,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import rotate_std
 from openpilot.selfdrive.locationd.models.pose_kf import PoseKalman, States
 from openpilot.selfdrive.locationd.models.constants import ObservationKind, GENERATED_DIR
+from openpilot.system.sensord.phoneimud import phone_imu_enabled
 
 ACCEL_SANITY_CHECK = 100.0  # m/s^2
 ROTATION_SANITY_CHECK = 10.0  # rad/s
@@ -246,11 +247,12 @@ class LocationEstimator:
     return msg
 
 
-def sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, simulation):
+def sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, simulation, *, strict_validity=False):
   cur_time = time.monotonic()
   for which, msgs in [("accelerometer", acc_msgs), ("gyroscope", gyro_msgs)]:
     if len(msgs) > 0:
-      sensor_valid[which] = msgs[-1].valid
+      # Preserve a phone dropout marker even if new samples arrived in this batch.
+      sensor_valid[which] = all(msg.valid for msg in msgs) if strict_validity else msgs[-1].valid
       sensor_recv_time[which] = cur_time
 
     if not simulation:
@@ -266,6 +268,7 @@ def main():
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
   SIMULATION = bool(int(os.getenv("SIMULATION", "0")))
+  require_sensor_validity = phone_imu_enabled()
 
   pm = messaging.PubMaster(['deviceMotion'])
   sm = messaging.SubMaster(['carState', 'extrinsicsCalibration', 'cameraOdometry'], poll='cameraOdometry')
@@ -325,14 +328,19 @@ def main():
           elif res == HandleLogResult.SUCCESS:
             observation_input_invalid[which] *= input_invalid_decay[which]
     else:
-      filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
+      filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive,
+                                                                SIMULATION, strict_validity=require_sensor_validity)
 
     if sm.updated["cameraOdometry"]:
       critical_service_inputs_valid = all(observation_input_invalid[s] < input_invalid_threshold[s] for s in critcal_services)
       inputs_valid = sm.all_valid() and critical_service_inputs_valid
-      sensors_valid = sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
+      sensors_valid = sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive,
+                                        SIMULATION, strict_validity=require_sensor_validity)
 
-      msg = estimator.get_msg(sensors_valid, inputs_valid, filter_initialized)
+      # The phone is a removable input. Propagate its loss to subscribers that
+      # check deviceMotion.valid rather than only the sensor-specific flag.
+      motion_valid = filter_initialized and (sensors_valid or not require_sensor_validity)
+      msg = estimator.get_msg(sensors_valid, inputs_valid, motion_valid)
       pm.send("deviceMotion", msg)
 
 

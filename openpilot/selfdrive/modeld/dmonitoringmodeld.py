@@ -11,6 +11,7 @@ from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.hardware import PC
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.transformations.model import DM_INPUT_SIZE, dmonitoringmodel_intrinsics
 from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
@@ -21,7 +22,57 @@ from openpilot.selfdrive.modeld.parse_model_outputs import sigmoid, safe_exp
 PROCESS_NAME = "openpilot.selfdrive.modeld.dmonitoringmodeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 MODEL_PKL_PATH = MODELS_DIR / 'dmonitoring_model_tinygrad.pkl'
+MODEL_ONNX_PATH = MODELS_DIR / 'dmonitoring_model.onnx'
+USE_OPENVINO = (PC and 'USE_WEBCAM' in os.environ and os.getenv('MODEL_ONNX_RUNTIME') == '1' and
+                os.getenv('MODEL_OPENVINO_DEVICE', '').strip().upper() == 'GPU')
 METADATA_PATH = MODELS_DIR / 'dmonitoring_model_metadata.pkl'
+
+
+def create_driver_monitoring_session():
+  import onnxruntime as ort
+
+  device = os.getenv('DMONITORING_OPENVINO_DEVICE', 'GPU').strip().upper()
+  if device not in ('CPU', 'GPU'):
+    raise ValueError('DMONITORING_OPENVINO_DEVICE must be CPU or GPU')
+
+  provider = 'OpenVINOExecutionProvider'
+  provider_options = {'device_type': device, 'precision': 'FP32'}
+  if device == 'CPU':
+    provider_options['load_config'] = '{"CPU":{"INFERENCE_NUM_THREADS":2}}'
+  options = ort.SessionOptions()
+  options.intra_op_num_threads = 1
+  options.inter_op_num_threads = 1
+  options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
+  session = ort.InferenceSession(str(MODEL_ONNX_PATH), sess_options=options,
+                                 providers=[(provider, provider_options)])
+  if session.get_providers()[0] != provider:
+    raise RuntimeError(f'OpenVINO {device} is unavailable for driver monitoring')
+  session.disable_fallback()
+  cloudlog.info('dmonitoringmodeld using OpenVINO %s', device)
+  return session
+
+
+class LumaWarp:
+  def __init__(self, camera_width: int, camera_height: int, stride: int):
+    self.camera_width, self.camera_height, self.stride = camera_width, camera_height, stride
+    self.transform = None
+
+  def __call__(self, data: np.ndarray, transform: np.ndarray) -> np.ndarray:
+    if self.transform is None or not np.array_equal(transform, self.transform):
+      # Match the compiled warp's nearest-neighbor indices and limited-range black border.
+      width, height = DM_INPUT_SIZE
+      x = np.arange(width, dtype=np.float32)[None, :]
+      y = np.arange(height, dtype=np.float32)[:, None]
+      w = transform[2, 0] * x + transform[2, 1] * y + transform[2, 2]
+      px = np.rint((transform[0, 0] * x + transform[0, 1] * y + transform[0, 2]) / w)
+      py = np.rint((transform[1, 0] * x + transform[1, 1] * y + transform[1, 2]) / w)
+      inside = (px >= 0) & (px < self.camera_width) & (py >= 0) & (py < self.camera_height)
+      self.indices = np.where(inside, py * self.stride + px, 0).astype(np.intp).reshape(1, -1)
+      self.border = ~inside.reshape(1, -1)
+      self.transform = transform.copy()
+    image = data[self.indices]
+    image[self.border] = 16
+    return image
 
 
 class ModelState:
@@ -39,29 +90,37 @@ class ModelState:
       'calib': np.zeros(self.input_shapes['calib'], dtype=np.float32),
     }
 
-    self.warp_inputs_np = {'transform': np.zeros((3,3), dtype=np.float32)}
-    self.warp_inputs = {k: Tensor(v, device='NPY') for k,v in self.warp_inputs_np.items()}
     self.frame_buf_params = get_nv12_info(cam_w, cam_h)
-    self.tensor_inputs = {k: Tensor(v, device='NPY').realize() for k,v in self.numpy_inputs.items()}
-    self._blob_cache : dict[int, Tensor] = {}
-    self.model_run = pickle.load(open_file_chunked(str(MODEL_PKL_PATH)))
-    with open(MODELS_DIR / f'dm_warp_{cam_w}x{cam_h}_tinygrad.pkl', "rb") as f:
-      self.image_warp = pickle.load(f)
+    self.ort_session = create_driver_monitoring_session() if USE_OPENVINO else None
+    if self.ort_session is not None:
+      self.luma_warp = LumaWarp(cam_w, cam_h, self.frame_buf_params[0])
+    else:
+      self.warp_inputs_np = {'transform': np.zeros((3,3), dtype=np.float32)}
+      self.warp_inputs = {k: Tensor(v, device='NPY') for k,v in self.warp_inputs_np.items()}
+      self.tensor_inputs = {k: Tensor(v, device='NPY').realize() for k,v in self.numpy_inputs.items()}
+      self._blob_cache: dict[int, Tensor] = {}
+      self.model_run = pickle.load(open_file_chunked(str(MODEL_PKL_PATH)))
+      with open(MODELS_DIR / f'dm_warp_{cam_w}x{cam_h}_tinygrad.pkl', "rb") as f:
+        self.image_warp = pickle.load(f)
 
   def run(self, buf: VisionBuf, calib: np.ndarray, transform: np.ndarray) -> tuple[np.ndarray, float]:
     self.numpy_inputs['calib'][0,:] = calib
 
     t1 = time.perf_counter()
-
-    ptr = np.frombuffer(buf.data, dtype=np.uint8).ctypes.data
-    # There is a ringbuffer of imgs, just cache tensors pointing to all of them
-    if ptr not in self._blob_cache:
-      self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_params[3],), dtype='uint8', device=self.DEV)
-
-    self.warp_inputs_np['transform'][:] = transform[:]
-    self.tensor_inputs['input_img'] = self.image_warp(self._blob_cache[ptr], self.warp_inputs['transform'])
-
-    output = self.model_run(**self.tensor_inputs).numpy().flatten()
+    data = np.frombuffer(buf.data, dtype=np.uint8)
+    if self.ort_session is not None:
+      output, = self.ort_session.run(None, {'input_img': self.luma_warp(data, transform), 'calib': self.numpy_inputs['calib']})
+      output = output.flatten()
+      if not np.isfinite(output).all():
+        raise RuntimeError('OpenVINO driver-monitoring output is non-finite')
+    else:
+      ptr = data.ctypes.data
+      # There is a ringbuffer of imgs, just cache tensors pointing to all of them.
+      if ptr not in self._blob_cache:
+        self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_params[3],), dtype='uint8', device=self.DEV)
+      self.warp_inputs_np['transform'][:] = transform
+      self.tensor_inputs['input_img'] = self.image_warp(self._blob_cache[ptr], self.warp_inputs['transform'])
+      output = self.model_run(**self.tensor_inputs).numpy().flatten()
 
     t2 = time.perf_counter()
     return output, t2 - t1

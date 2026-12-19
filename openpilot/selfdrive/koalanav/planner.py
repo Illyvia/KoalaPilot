@@ -62,6 +62,7 @@ class GpsFix:
   horizontal_accuracy: float
   has_fix: bool
   source_mono_time: int = 0
+  bearing_valid: bool = True
 
 
 @dataclass(frozen=True)
@@ -247,7 +248,7 @@ def signed_bearing_delta(target_deg: float, current_deg: float) -> float:
   return (target_deg - current_deg + 180.0) % 360.0 - 180.0
 
 
-def _gps_valid(gps: GpsFix | None) -> bool:
+def gps_fix_valid(gps: GpsFix | None) -> bool:
   if gps is None:
     return False
   return (gps.has_fix and valid_coordinate(Coordinate(gps.latitude, gps.longitude))
@@ -278,7 +279,7 @@ def _empty_plan(enabled: bool, mode: str, state: PlanState, reason: str,
     mode=mode,
     state=state,
     maneuver=instruction.maneuver if instruction is not None else Maneuver.NONE,
-    gps_valid=_gps_valid(gps),
+    gps_valid=gps_fix_valid(gps),
     route_valid=_route_valid(route),
     instruction_valid=_instruction_valid(instruction),
     route_matched=False,
@@ -310,7 +311,7 @@ class KoalaNavPlanner:
     normalized_mode = mode if mode in ("shadow", "simulator") else "shadow"
     if not enabled:
       return _empty_plan(False, "off", PlanState.OFF, "KoalaNav is disabled", gps, route, instruction)
-    if not _gps_valid(gps):
+    if not gps_fix_valid(gps):
       return _empty_plan(True, normalized_mode, PlanState.WAITING_FOR_GPS,
                          "waiting for an accurate GPS fix", gps, route, instruction)
     if not _route_valid(route):
@@ -330,26 +331,27 @@ class KoalaNavPlanner:
     current_route_offset = route_offset(current, route.coordinates)
     target_route_offset = route_offset(instruction.target, route.coordinates)
     route_matched = current_route_offset <= MAX_ROUTE_OFFSET_M and target_route_offset <= MAX_ROUTE_OFFSET_M
-    shadow_path = build_shadow_path(current, gps.bearing_deg, route.coordinates, instruction.target) if route_matched \
-      else ShadowPathPreview((), 0.0, None)
+    shadow_path = (build_shadow_path(current, gps.bearing_deg, route.coordinates, instruction.target)
+                   if route_matched and gps.bearing_valid else ShadowPathPreview((), 0.0, None))
     # Local import avoids a module cycle while keeping turn intent isolated from the route/GPS fusion code.
     from openpilot.selfdrive.koalanav.turn_desire import derive_turn_desire
-    turn_desire = derive_turn_desire(instruction.maneuver, gps.bearing_deg, instruction.target_bearing_deg)
-    turn_angle = turn_desire.signed_angle_deg
+    turn_desire = (derive_turn_desire(instruction.maneuver, gps.bearing_deg, instruction.target_bearing_deg)
+                   if gps.bearing_valid else None)
+    turn_angle = turn_desire.signed_angle_deg if turn_desire is not None else 0.0
 
     gps_score = max(0.0, 1.0 - gps.horizontal_accuracy / MAX_GPS_ACCURACY_M)
     route_score = max(0.0, 1.0 - max(current_route_offset, target_route_offset) / MAX_ROUTE_OFFSET_M)
     distance_error = abs(distance_to_target - instruction.distance_to_maneuver)
     distance_tolerance = max(20.0, distance_to_target * 0.35)
     distance_score = max(0.0, 1.0 - distance_error / distance_tolerance)
-    direction_score = 1.0 if turn_desire.direction_consistent else 0.0
+    direction_score = 1.0 if turn_desire is not None and turn_desire.direction_consistent else 0.0
     confidence = max(0.0, min(1.0, 0.40 * gps_score + 0.30 * route_score
                               + 0.20 * distance_score + 0.10 * direction_score))
 
     if not route_matched:
       state = PlanState.ABORTED
       reason = "GPS position or maneuver target is outside the supplied route"
-    elif not turn_desire.direction_consistent:
+    elif turn_desire is not None and not turn_desire.direction_consistent:
       state = PlanState.ABORTED
       reason = "navigation maneuver disagrees with the GPS and outgoing-road bearings"
     elif distance_to_target <= READY_DISTANCE_M:

@@ -1,4 +1,6 @@
 import math
+import os
+from pathlib import Path
 import numpy as np
 import time
 import wave
@@ -60,8 +62,8 @@ sound_list: dict[int, tuple[str, int | None, float]] = {
 
 voice_prompt_list: dict[str, tuple[str, int]] = {
   # Prompt name: file name, interruption priority
-  "openpilot_engaged": ("voice/openpilot_engaged.wav", 10),
-  "openpilot_disengaged": ("voice/openpilot_disengaged.wav", 20),
+  "calibrating_camera": ("voice/calibrating_camera.wav", 10),
+  "calibration_complete": ("voice/calibration_complete.wav", 20),
   "gear_park": ("gear/park.wav", 35),
   "gear_reverse": ("gear/reverse.wav", 35),
   "gear_neutral": ("gear/neutral.wav", 35),
@@ -78,8 +80,6 @@ def voice_prompt_for_alert(previous_alert: int, new_alert: int) -> str | None:
   if previous_alert == new_alert:
     return None
   return {
-    AudibleAlert.engage: "openpilot_engaged",
-    AudibleAlert.disengage: "openpilot_disengaged",
     AudibleAlert.warningSoft: "take_control",
     AudibleAlert.warningImmediate: "take_over_immediately",
   }.get(new_alert)
@@ -125,6 +125,13 @@ def load_mono_wav(path: str) -> np.ndarray:
     return np.frombuffer(wavefile.readframes(length), dtype=np.int16).astype(np.float32) / (2**16/2)
 
 
+STATE_PROMPTS = frozenset(("calibrating_camera", "calibration_complete"))
+WARNING_ALERTS = frozenset((
+  AudibleAlert.refuse, AudibleAlert.preAlert, AudibleAlert.prompt, AudibleAlert.promptRepeat,
+  AudibleAlert.promptDistracted, AudibleAlert.warningSoft, AudibleAlert.warningImmediate,
+))
+
+
 class Soundd:
   def __init__(self):
     self.load_sounds()
@@ -144,6 +151,7 @@ class Soundd:
     self.current_voice_priority = -1
     self.previous_alert = AudibleAlert.none
     self.previous_lane_change_state = LaneChangeState.off
+    self.calibrating_camera = False
     self.previous_gear: int | None = None
     self.params = Params()
     self.last_navigation_voice_check = 0.0
@@ -154,15 +162,28 @@ class Soundd:
   def load_sounds(self):
     self.loaded_sounds: dict[int, np.ndarray] = {}
     self.loaded_voice_prompts: dict[str, np.ndarray] = {}
+    sound_dir = Path(BASEDIR) / "openpilot/selfdrive/assets/sounds"
+    chime_dir = os.getenv("KOALAPILOT_CHIMES_DIR")
+    local_dir = Path(BASEDIR) / (chime_dir or ".koalapilot-local/chimes")
+    custom_chimes = {}
+    if chime_dir or local_dir.is_dir():
+      try:
+        for alert in (AudibleAlert.engage, AudibleAlert.disengage):
+          filename = sound_list[alert][0]
+          samples = load_mono_wav(str(local_dir / filename))
+          if not samples.size:
+            raise ValueError(f"Empty chime: {filename}")
+          custom_chimes[alert] = samples
+      except (OSError, EOFError, wave.Error, AssertionError, ValueError) as exc:
+        cloudlog.warning(f"KoalaPilot chime pair unavailable, using stock sounds: {exc}")
+        custom_chimes.clear()
 
     # Load all sounds
-    for sound in sound_list:
-      filename, play_count, volume = sound_list[sound]
-
-      self.loaded_sounds[sound] = load_mono_wav(BASEDIR + "/openpilot/selfdrive/assets/sounds/" + filename)
+    for sound, (filename, _, _) in sound_list.items():
+      self.loaded_sounds[sound] = custom_chimes[sound] if sound in custom_chimes else load_mono_wav(str(sound_dir / filename))
 
     for prompt, (filename, _) in voice_prompt_list.items():
-      self.loaded_voice_prompts[prompt] = load_mono_wav(BASEDIR + "/openpilot/selfdrive/assets/sounds/" + filename)
+      self.loaded_voice_prompts[prompt] = load_mono_wav(str(sound_dir / filename))
 
   def get_sound_data(self, frames): # get "frames" worth of data from the current alert sound, looping when required
 
@@ -189,6 +210,11 @@ class Soundd:
           self.pending_stop = False
           break
 
+    warning_active = self.current_alert in WARNING_ALERTS or self.selfdrive_timeout_alert
+    if warning_active and self.current_voice_prompt in STATE_PROMPTS:
+      self.current_voice_prompt = None
+      self.current_voice_frame = 0
+      self.current_voice_priority = -1
     voice_data = self.get_voice_data(frames)
     alert_gain = ALERT_DUCK_GAIN if np.any(voice_data) else 1.0
     return np.clip((ret * alert_gain + voice_data * VOICE_GAIN) * self.current_volume, -1.0, 1.0)
@@ -286,6 +312,20 @@ class Soundd:
         prompts.append(prompt)
       self.previous_alert = new_alert
 
+    if sm.updated['extrinsicsCalibration'] and sm.valid['extrinsicsCalibration']:
+      calibration = sm['extrinsicsCalibration']
+      status = log.ExtrinsicsCalibration.Status
+      if calibration.calStatus == status.calibrated:
+        if self.calibrating_camera:
+          prompts.append("calibration_complete")
+        self.calibrating_camera = False
+      elif calibration.calStatus in (status.uncalibrated, status.recalibrating):
+        if calibration.calPerc > 0 and not self.calibrating_camera:
+          prompts.append("calibrating_camera")
+          self.calibrating_camera = True
+      else:
+        self.calibrating_camera = False
+
     if sm.updated['modelV2']:
       meta = sm['modelV2'].meta
       new_state = meta.laneChangeState.raw
@@ -334,7 +374,7 @@ class Soundd:
     import sounddevice as sd
     micd.patch_sounddevice(sd)
 
-    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'modelV2', 'carState'])
+    sm = messaging.SubMaster(['selfdriveState', 'soundPressure', 'modelV2', 'carState', 'extrinsicsCalibration'])
 
     with self.get_stream(sd) as stream:
       rk = Ratekeeper(20)

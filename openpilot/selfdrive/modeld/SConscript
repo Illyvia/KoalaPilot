@@ -16,6 +16,9 @@ CAMERA_CONFIGS = [
 ]
 
 Import('env', 'arch')
+if arch != 'comma_arm64':
+  CAMERA_CONFIGS.append((1280, 720))  # desktop webcams
+
 chunker_file = File("#openpilot/common/file_chunker.py")
 lenv = env.Clone()
 
@@ -106,7 +109,7 @@ for usbgpu in [False, True] if USBGPU else [False]:
   actions = Action(do_compile, "  [USBGPU] $TARGET") if usbgpu else [cmd, Action(do_chunk, "  [CHUNK] $TARGET")]
   node = lenv.Command(
     chunk_targets,
-    tinygrad_files + compile_modeld_script + driving_onnx_deps + [Value(chunk_targets), chunker_file],
+    tinygrad_files + compile_modeld_script + driving_onnx_deps + [Value(chunk_targets), Value(camera_res_args), chunker_file],
     actions,
   )
   if usbgpu:

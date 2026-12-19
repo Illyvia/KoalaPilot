@@ -54,6 +54,8 @@ _services: dict[str, tuple] = {
   "koalaNavInstruction": (True, 1., 1),
   "koalaNavRoute": (True, 0., 1),
   "koalaNavPlan": (True, 10., 10),
+  "koalaPhoneImuState": (False, 5.),
+  "koalaPhoneLocation": (True, 1.),
   "ubloxGnss": (True, 10.),
   "qcomGnss": (True, 2.),
   "clocks": (True, 0.1, 1),

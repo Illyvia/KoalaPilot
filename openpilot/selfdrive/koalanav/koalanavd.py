@@ -5,34 +5,17 @@ import time
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
+from openpilot.selfdrive.koalanav.gps import GPS_SERVICES, read_gps
 from openpilot.selfdrive.koalanav.navigation_input import instruction_from_message, route_from_message
-from openpilot.selfdrive.koalanav.planner import GpsFix, KoalaNavPlanner
+from openpilot.selfdrive.koalanav.planner import KoalaNavPlanner
 
 
-GPS_SERVICES = ("gpsLocationExternal",)
 NAV_SERVICES = ("koalaNavRoute", "koalaNavInstruction")
-GPS_MAX_AGE_S = 2.5
 INSTRUCTION_MAX_AGE_S = 5.0
 
 
 def _fresh(sm: messaging.SubMaster, service: str, max_age_s: float) -> bool:
   return sm.seen[service] and sm.valid[service] and time.monotonic() - sm.recv_time[service] <= max_age_s
-
-
-def _read_gps(sm: messaging.SubMaster) -> GpsFix | None:
-  service = next((name for name in GPS_SERVICES if _fresh(sm, name, GPS_MAX_AGE_S)), None)
-  if service is None:
-    return None
-  msg = sm[service]
-  return GpsFix(
-    latitude=msg.latitude,
-    longitude=msg.longitude,
-    speed=msg.speed,
-    bearing_deg=msg.bearingDeg,
-    horizontal_accuracy=msg.horizontalAccuracy,
-    has_fix=bool(msg.hasFix or msg.flags),
-    source_mono_time=sm.logMonoTime[service],
-  )
 
 
 def _publish(pm: messaging.PubMaster, plan) -> None:
@@ -74,8 +57,7 @@ def _publish(pm: messaging.PubMaster, plan) -> None:
 
 def main() -> None:
   params = Params()
-  sm = messaging.SubMaster([*GPS_SERVICES, *NAV_SERVICES], poll="gpsLocationExternal",
-                           ignore_alive=[*NAV_SERVICES])
+  sm = messaging.SubMaster([*GPS_SERVICES, *NAV_SERVICES], ignore_alive=[*NAV_SERVICES])
   pm = messaging.PubMaster(["koalaNavPlan"])
   planner = KoalaNavPlanner()
   rk = Ratekeeper(10, print_delay_threshold=None)
@@ -93,7 +75,7 @@ def main() -> None:
 
     enabled = params.get_bool("KoalaNavEnabled")
     mode = params.get("KoalaNavMode", return_default=True) or "shadow"
-    plan = planner.update(enabled, mode, _read_gps(sm), route, instruction)
+    plan = planner.update(enabled, mode, read_gps(sm, time.monotonic()), route, instruction)
     _publish(pm, plan)
     rk.keep_time()
 

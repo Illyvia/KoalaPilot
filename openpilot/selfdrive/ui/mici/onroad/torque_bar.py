@@ -1,4 +1,5 @@
 import math
+import os
 import time
 from functools import wraps
 from collections import OrderedDict
@@ -12,9 +13,11 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.shader_polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.hardware import PC
 
 # TODO: arc_bar_pts doesn't consider rounded end caps part of the angle span
 TORQUE_ANGLE_SPAN = 12.7
+DESKTOP_HUD = PC and os.getenv("DESKTOP_UI_FULLSCREEN") == "1"
 
 DEBUG = False
 
@@ -191,6 +194,10 @@ class TorqueBar(Widget):
     # adjust y pos with torque
     torque_line_offset = np.interp(abs(self._torque_filter.x), [0.5, 1], [22, 26])
     torque_line_height = np.interp(abs(self._torque_filter.x), [0.5, 1], [14, 56])
+    stroke_height = torque_line_height * 1.5 if DESKTOP_HUD else torque_line_height
+    cap_radius = stroke_height / 2 if DESKTOP_HUD else 7
+    if DESKTOP_HUD:
+      torque_line_offset += (stroke_height - torque_line_height) / 2
 
     # animate alpha and angle span
     if not self._demo:
@@ -207,6 +214,8 @@ class TorqueBar(Widget):
     torque_line_radius = 1200
     top_angle = -90
     torque_bg_angle_span = self._torque_line_alpha_filter.x * TORQUE_ANGLE_SPAN
+    if DESKTOP_HUD:
+      torque_bg_angle_span *= 1.5
     torque_start_angle = top_angle - torque_bg_angle_span / 2
     torque_end_angle = top_angle + torque_bg_angle_span / 2
     # centerline radius & center (you already have these values)
@@ -217,13 +226,13 @@ class TorqueBar(Widget):
     offset = np.array([cx, cy], dtype=np.float32)
 
     # draw bg torque indicator line
-    bg_pts = arc_bar_pts(mid_r, torque_line_height, torque_start_angle, torque_end_angle) + offset
+    bg_pts = arc_bar_pts(mid_r, stroke_height, torque_start_angle, torque_end_angle, cap_radius=cap_radius) + offset
     draw_polygon(rect, bg_pts, color=torque_line_bg_color)
 
     # draw torque indicator line
     a0s = top_angle
     a1s = a0s + torque_bg_angle_span / 2 * self._torque_filter.x
-    sl_pts = arc_bar_pts(mid_r, torque_line_height, a0s, a1s) + offset
+    sl_pts = arc_bar_pts(mid_r, stroke_height, a0s, a1s, cap_radius=cap_radius) + offset
 
     # draw beautiful gradient from center to 65% of the bg torque bar width
     start_grad_pt = cx / rect.width

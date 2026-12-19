@@ -5,6 +5,8 @@ os.environ['GMMU'] = '0' # for usbgpu fast loading, noop for qcom
 from tinygrad.tensor import Tensor
 from tinygrad.device import Device
 import struct
+import platform
+import sys
 import threading
 import time
 import numpy as np
@@ -20,10 +22,11 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.realtime import config_realtime_process, DT_MDL
-from openpilot.common.transformations.camera import DEVICE_CAMERAS
+from openpilot.common.transformations.camera import get_device_camera_config
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.koalanav.turn_desire import NavigationTurnPulse, navigation_turn
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.compile_modeld import make_input_queues, WARP_INPUTS, POLICY_INPUTS
@@ -34,12 +37,41 @@ from openpilot.selfdrive.modeld.helpers import MODELS_DIR, usbgpu_present, usbgp
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
-USE_ONNX_RUNTIME = os.getenv('MODEL_ONNX_RUNTIME') == '1'
+DESKTOP_WEBCAM = sys.platform == 'linux' and platform.machine() == 'x86_64' and 'USE_WEBCAM' in os.environ
+USE_ONNX_RUNTIME = os.getenv('MODEL_ONNX_RUNTIME', '1' if DESKTOP_WEBCAM else '0') == '1'
 
 LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+
+
+def create_openvino_session():
+  import onnxruntime as ort
+
+  device = os.getenv('MODEL_OPENVINO_DEVICE', 'GPU' if DESKTOP_WEBCAM else 'CPU').strip().upper()
+  if device not in ('GPU', 'CPU'):
+    raise ValueError('MODEL_OPENVINO_DEVICE must be GPU or CPU')
+
+  provider = 'OpenVINOExecutionProvider'
+  providers = [(provider, {'device_type': device})]
+  options = ort.SessionOptions()
+  if device == 'GPU':
+    # GPU inference does not need the default ONNX Runtime CPU thread pools.
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
+  else:
+    providers.append('CPUExecutionProvider')
+
+  cloudlog.info('modeld requesting OpenVINO %s', device)
+  session = ort.InferenceSession(str(MODELS_DIR / 'driving_supercombo.onnx'), sess_options=options, providers=providers)
+  if device == 'GPU':
+    if session.get_providers()[0] != provider:
+      raise RuntimeError('OpenVINO GPU unavailable. Set MODEL_OPENVINO_DEVICE=CPU to run explicitly on CPU.')
+    session.disable_fallback()
+  cloudlog.info('modeld OpenVINO device requested=%s, providers=%s', device, session.get_providers())
+  return session
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -161,9 +193,7 @@ class ModelState:
 
     self.ort_session = None
     if USE_ONNX_RUNTIME and not usbgpu:
-      import onnxruntime as ort
-      providers = [('OpenVINOExecutionProvider', {'device_type': 'CPU'}), 'CPUExecutionProvider']
-      self.ort_session = ort.InferenceSession(str(MODELS_DIR / 'driving_supercombo.onnx'), providers=providers)
+      self.ort_session = create_openvino_session()
       self._reset_ort_queues()
 
   def _reset_ort_queues(self) -> None:
@@ -320,7 +350,7 @@ def main(demo=False):
   # messaging
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry"] + (["chestnutState"] if USBGPU else [])
   pm = PubMaster(pub_socks)
-  sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState", "carControl", "lateralDelay"])
+  sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState", "carControl", "lateralDelay", "koalaNavPlan"])
 
   publish_state = PublishState()
   params = Params()
@@ -351,6 +381,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
+  nav_turn_pulse = NavigationTurnPulse()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -390,10 +421,16 @@ def main(demo=False):
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
+    turn = None
+    if sm.all_checks(["koalaNavPlan", "carState", "carControl"]) and sm["carControl"].latActive:
+      turn = navigation_turn(sm["koalaNavPlan"], sm["carState"])
+    turn = nav_turn_pulse.update(turn)
+    if turn is not None:
+      desire = log.Desire.turnLeft if turn == "left" else log.Desire.turnRight
     lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
-      dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+      dc = get_device_camera_config(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))
       main_intrinsics = dc.wide_road.intrinsics if main_wide_camera else dc.narrow_road.intrinsics
       model_transform_main = get_warp_matrix(device_from_calib_euler, main_intrinsics, False).astype(np.float32)
       has_wide_camera = use_extra_client or main_wide_camera

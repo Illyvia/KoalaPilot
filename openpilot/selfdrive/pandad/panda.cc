@@ -59,16 +59,20 @@ void Panda::set_alternative_experience(uint16_t alternative_experience) {
 }
 
 std::string Panda::serial_read(int port_number) {
+  const bool koala_usb = is_koala();
+  constexpr unsigned int KOALA_DEBUG_READ_TIMEOUT_MS = 5;
+  const unsigned int timeout = koala_usb ? KOALA_DEBUG_READ_TIMEOUT_MS : TIMEOUT;
   std::string ret;
   char buffer[USBPACKET_MAX_SIZE] = {};
 
-  while (true) {
-    int bytes_read = handle->control_read(0xe0, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE);
+  // Make only one bounded request for Koala debug output in the CAN loop.
+  do {
+    int bytes_read = handle->control_read(0xe0, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE, timeout);
     if (bytes_read <= 0) {
       break;
     }
     ret.append(buffer, bytes_read);
-  }
+  } while (!koala_usb);
 
   return ret;
 }

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from math import copysign, dist
+
 import numpy as np
 import pyray as rl
 
@@ -7,6 +9,7 @@ from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.onroad.koalanav_minimap import KoalaNavMiniMap
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 
 
@@ -22,10 +25,14 @@ ARROW_TAIL_FORWARD_M = 1.5
 ARROW_TIP_DISTANCE_M = 17.0
 ARROW_LENGTH_M = 8.0
 ARROW_WIDTH_M = 2.45
-TURN_ARROW_AFTER_MANEUVER_M = 10.0
-TURN_ARROW_LENGTH_M = 10.0
-TURN_ARROW_WIDTH_M = 12.0
-TURN_ARROW_MIN_SCREEN_WIDTH = 28.0
+TURN_ARROW_COLOR = rl.Color(176, 100, 255, 205)
+TURN_ARROW_APPROACH_M = 10.0
+TURN_ARROW_AFTER_MANEUVER_M = 15.0
+TURN_ARROW_LENGTH_M = 5.0
+TURN_ARROW_WIDTH_M = 6.0
+TURN_ARROW_BODY_WIDTH_M = 1.65
+TURN_ARROW_MIN_SCREEN_WIDTH = 24.0
+TURN_ICON_SIZE = 69
 PANEL_COLOR = rl.Color(0, 0, 0, 185)
 PANEL_BORDER_COLOR = rl.Color(55, 205, 255, 210)
 TEXT_COLOR = rl.Color(255, 255, 255, 255)
@@ -35,12 +42,13 @@ SECONDARY_TEXT_COLOR = rl.Color(220, 235, 240, 230)
 class KoalaNavRenderer(Widget):
   """Draw the route preview only; this renderer has no control or messaging outputs."""
 
-  def __init__(self):
+  def __init__(self, desktop_layout: bool = False):
     super().__init__()
     self._car_space_transform = np.zeros((3, 3), dtype=np.float32)
     self._font_medium = gui_app.font(FontWeight.MEDIUM)
     self._font_semi_bold = gui_app.font(FontWeight.SEMI_BOLD)
-    self._mini_map = KoalaNavMiniMap()
+    self._desktop_layout = desktop_layout
+    self._mini_map = None if desktop_layout else KoalaNavMiniMap()
 
   def set_transform(self, transform: np.ndarray) -> None:
     self._car_space_transform = transform.astype(np.float32)
@@ -57,12 +65,16 @@ class KoalaNavRenderer(Widget):
     if forward < -2.0:
       return None
 
-    projected = self._car_space_transform @ np.array([forward, left, height], dtype=np.float32)
-    if not np.all(np.isfinite(projected)) or abs(projected[2]) < 1e-6:
+    # Route points are positive-left; the camera overlay transform is positive-right.
+    projected = self._car_space_transform @ np.array([forward, -left, height], dtype=np.float32)
+    if not np.all(np.isfinite(projected)) or projected[2] <= 1e-6:
       return None
 
     x = float(projected[0] / projected[2])
     y = float(projected[1] / projected[2])
+    if self._desktop_layout:
+      x += rect.x
+      y += rect.y
     margin = 250.0
     if not (rect.x - margin <= x <= rect.x + rect.width + margin and
             rect.y - margin <= y <= rect.y + rect.height + margin):
@@ -238,8 +250,8 @@ class KoalaNavRenderer(Widget):
     rl.rl_set_texture(0)
 
   def _draw_arrow_head(self, rect: rl.Rectangle, base: tuple[float, float], tip: tuple[float, float],
-                       height: float, width_m: float, color: rl.Color, min_screen_width: float = 0.0,
-                       base_alpha: int | None = None, tip_alpha: int | None = None) -> None:
+                       height: float, width_m: float, color: rl.Color,
+                       base_alpha: int | None = None, tip_alpha: int | None = None, min_screen_width: float = 0) -> None:
     tangent_forward = tip[0] - base[0]
     tangent_left = tip[1] - base[1]
     tangent_length = float(np.hypot(tangent_forward, tangent_left))
@@ -255,15 +267,8 @@ class KoalaNavRenderer(Widget):
                            base[1] - normal_left * half_width, height, rect)
     projected_tip = self._project(tip[0], tip[1], height, rect)
     if base_a is not None and base_b is not None and projected_tip is not None:
-      screen_width = float(np.hypot(base_a.x - base_b.x, base_a.y - base_b.y))
-      if 1e-3 < screen_width < min_screen_width:
-        center_x = (base_a.x + base_b.x) / 2.0
-        center_y = (base_a.y + base_b.y) / 2.0
-        scale = min_screen_width / screen_width
-        base_a = rl.Vector2(center_x + (base_a.x - center_x) * scale,
-                            center_y + (base_a.y - center_y) * scale)
-        base_b = rl.Vector2(center_x + (base_b.x - center_x) * scale,
-                            center_y + (base_b.y - center_y) * scale)
+      if min_screen_width:
+        base_a, base_b = self._keep_arrow_head_legible(base_a, base_b, projected_tip, min_screen_width)
       texture = rl.get_shapes_texture()
       source = rl.get_shapes_texture_rectangle()
       texture_u = (source.x + source.width / 2.0) / texture.width
@@ -279,8 +284,46 @@ class KoalaNavRenderer(Widget):
       rl.rl_end()
       rl.rl_set_texture(0)
 
-  def _draw_path(self, rect: rl.Rectangle, nav, height: float) -> None:
+  @staticmethod
+  def _keep_arrow_head_legible(base_a: rl.Vector2, base_b: rl.Vector2, tip: rl.Vector2,
+                               min_width: float) -> tuple[rl.Vector2, rl.Vector2]:
+    """Widen an edge-on arrowhead across its screen-space heading."""
+    center_x = (base_a.x + base_b.x) / 2
+    center_y = (base_a.y + base_b.y) / 2
+    dx, dy = tip.x - center_x, tip.y - center_y
+    length = float(np.hypot(dx, dy))
+    if length < 1.0:
+      return base_a, base_b
+
+    normal_x, normal_y = -dy / length, dx / length
+    width = (base_a.x - base_b.x) * normal_x + (base_a.y - base_b.y) * normal_y
+    target_width = min(min_width, length * 0.65)
+    if abs(width) >= target_width:
+      return base_a, base_b
+
+    half_width = copysign(target_width / 2, width)
+    return (rl.Vector2(center_x + half_width * normal_x, center_y + half_width * normal_y),
+            rl.Vector2(center_x - half_width * normal_x, center_y - half_width * normal_y))
+
+  def _draw_path(self, rect: rl.Rectangle, nav, height: float, calibrated: bool) -> None:
     points = [(float(point.forward), float(point.left)) for point in nav.shadowPath]
+    if calibrated and nav.instructionValid and nav.maneuverPointValid and str(nav.maneuver) in ("left", "right", "uTurn"):
+      maneuver = (float(nav.maneuverForward), float(nav.maneuverLeft))
+      turn_distance = self._distance_along_path_nearest(points, maneuver)
+      path_length = sum(dist(start, end) for start, end in zip(points, points[1:], strict=False))
+      start_distance = max(0.0, turn_distance - TURN_ARROW_APPROACH_M)
+      tip_distance = min(path_length, turn_distance + TURN_ARROW_AFTER_MANEUVER_M)
+      if tip_distance - turn_distance >= TURN_ARROW_LENGTH_M:
+        turn_path = self._path_suffix(self._path_prefix(points, tip_distance), start_distance)
+        self._draw_turn_arrow(rect, turn_path, height)
+        if not self._desktop_layout:
+          self._draw_road_ribbon(rect, self._path_prefix(points, start_distance), height, PATH_WIDTH_M, PATH_COLOR)
+          self._draw_road_ribbon(rect, self._path_suffix(points, tip_distance), height, PATH_WIDTH_M, PATH_COLOR)
+        return
+
+    if self._desktop_layout:
+      return
+
     arrow_path = self._path_prefix(points, ARROW_TIP_DISTANCE_M)
     arrow_body, arrow_base, arrow_tip = self._split_for_arrow(arrow_path, ARROW_LENGTH_M)
     arrow_body = self._extend_tail_to_camera(arrow_body)
@@ -291,26 +334,34 @@ class KoalaNavRenderer(Widget):
     self._draw_arrow_head(rect, arrow_base, arrow_tip, height, ARROW_WIDTH_M, PATH_COLOR,
                           base_alpha=ARROW_BASE_ALPHA, tip_alpha=ARROW_TIP_ALPHA)
 
-    if nav.maneuverPointValid:
-      maneuver = (float(nav.maneuverForward), float(nav.maneuverLeft))
-      maneuver_distance = self._distance_along_path_nearest(points, maneuver)
-      turn_tip_distance = maneuver_distance + TURN_ARROW_AFTER_MANEUVER_M
-      turn_base_distance = turn_tip_distance - TURN_ARROW_LENGTH_M
-      route_before_turn = self._path_prefix(self._path_suffix(points, ARROW_TIP_DISTANCE_M),
-                                            max(0.0, turn_base_distance - ARROW_TIP_DISTANCE_M))
-      self._draw_road_ribbon(rect, route_before_turn, height, PATH_WIDTH_M, PATH_COLOR,
-                             ROUTE_NEAR_ALPHA, ROUTE_FAR_ALPHA)
+    self._draw_road_ribbon(rect, self._path_suffix(points, ARROW_TIP_DISTANCE_M), height,
+                           PATH_WIDTH_M, PATH_COLOR, ROUTE_NEAR_ALPHA, ROUTE_FAR_ALPHA)
 
-      turn_arrow_path = self._path_prefix(points, turn_tip_distance)
-      _, turn_arrow_base, turn_arrow_tip = self._split_for_arrow(turn_arrow_path, TURN_ARROW_LENGTH_M)
-      self._draw_arrow_head(rect, turn_arrow_base, turn_arrow_tip, height,
-                            TURN_ARROW_WIDTH_M, PATH_COLOR, TURN_ARROW_MIN_SCREEN_WIDTH,
-                            ARROW_BASE_ALPHA, ARROW_TIP_ALPHA)
-      self._draw_road_ribbon(rect, self._path_suffix(points, turn_tip_distance), height,
-                             PATH_WIDTH_M, PATH_COLOR, ROUTE_NEAR_ALPHA, ROUTE_FAR_ALPHA)
-    else:
-      self._draw_road_ribbon(rect, self._path_suffix(points, ARROW_TIP_DISTANCE_M), height,
-                             PATH_WIDTH_M, PATH_COLOR, ROUTE_NEAR_ALPHA, ROUTE_FAR_ALPHA)
+  def _draw_turn_arrow(self, rect: rl.Rectangle, points: list[tuple[float, float]], height: float) -> None:
+    body, base, tip = self._split_for_arrow(points, TURN_ARROW_LENGTH_M)
+    self._draw_road_ribbon(rect, body, height, TURN_ARROW_BODY_WIDTH_M, TURN_ARROW_COLOR, 132, TURN_ARROW_COLOR.a)
+    self._draw_arrow_head(rect, base, tip, height, TURN_ARROW_WIDTH_M, TURN_ARROW_COLOR,
+                          min_screen_width=TURN_ARROW_MIN_SCREEN_WIDTH)
+
+  def _draw_desktop_instruction(self, rect: rl.Rectangle, nav) -> None:
+    maneuver = str(nav.maneuver)
+    icon = {"left": "turn_left", "right": "turn_left", "straight": "straight", "uTurn": "u_turn_left"}.get(maneuver)
+    if icon is None:
+      return
+
+    distance = self._distance_text(float(nav.distanceToManeuver))
+    road_name = str(nav.roadName).strip()
+    max_text_width = min(320.0, rect.width * 0.40)
+    while len(road_name) > 1 and measure_text_cached(self._font_medium, road_name, 22).x > max_text_width:
+      road_name = road_name.removesuffix("…")[:-1].rstrip() + "…"
+    text_width = max(measure_text_cached(self._font_medium, road_name, 22).x,
+                     measure_text_cached(self._font_semi_bold, distance, 36).x)
+    x = rect.x + rect.width - text_width - 28
+    y = rect.y + 31
+    texture = gui_app.texture(f"icons_mici/onroad/koalanav/{icon}.png", TURN_ICON_SIZE, TURN_ICON_SIZE, flip_x=maneuver == "right")
+    rl.draw_texture_ex(texture, rl.Vector2(x - TURN_ICON_SIZE - 4, y + 1), 0.0, 1.0, rl.WHITE)
+    rl.draw_text_ex(self._font_semi_bold, distance, rl.Vector2(x, y), 36, 0, TEXT_COLOR)
+    rl.draw_text_ex(self._font_medium, road_name, rl.Vector2(x, y + 42), 22, 0, SECONDARY_TEXT_COLOR)
 
   def _draw_instruction(self, rect: rl.Rectangle, nav) -> None:
     panel_width = min(460.0, rect.width - 60.0)
@@ -331,15 +382,24 @@ class KoalaNavRenderer(Widget):
 
   def _render(self, rect: rl.Rectangle) -> None:
     sm = ui_state.sm
-    if (sm.recv_frame["koalaNavPlan"] < ui_state.started_frame or not sm.valid["koalaNavPlan"]):
+    if sm.recv_frame["koalaNavPlan"] < ui_state.started_frame or not sm.all_checks(["koalaNavPlan"]):
       return
 
     nav = sm["koalaNavPlan"]
-    if not (nav.enabled and nav.shadowPathValid and nav.routeMatched and len(nav.shadowPath) >= 2):
+    if not nav.enabled:
       return
 
-    calibration = sm["extrinsicsCalibration"]
-    height = float(calibration.height[0]) if calibration.height else float(HEIGHT_INIT[0])
-    self._draw_path(rect, nav, height)
-    self._draw_instruction(rect, nav)
-    self._mini_map.render(rect, nav)
+    has_path = nav.shadowPathValid and nav.routeMatched and len(nav.shadowPath) >= 2
+    if has_path:
+      calibration = sm["extrinsicsCalibration"]
+      calibrated = (sm.valid["extrinsicsCalibration"] and sm.recv_frame["extrinsicsCalibration"] >= ui_state.started_frame and
+                    str(calibration.calStatus) == "calibrated" and len(calibration.rpyCalib) == 3)
+      height = float(calibration.height[0]) if calibration.height else float(HEIGHT_INIT[0])
+      self._draw_path(rect, nav, height, calibrated)
+
+    if self._desktop_layout:
+      if nav.instructionValid:
+        self._draw_desktop_instruction(rect, nav)
+    elif has_path and self._mini_map is not None:
+      self._draw_instruction(rect, nav)
+      self._mini_map.render(rect, nav)

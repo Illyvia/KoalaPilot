@@ -19,7 +19,9 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.koalanav.planner import Maneuver
 
 
-MODEL_ID = "eleven_multilingual_v2"
+MODEL_ID = "eleven_v4"
+VOICE_ID = "Eb88RF3BZ65kBflONnAA"
+PACING_TAG = "[speedy]"
 OUTPUT_FORMAT = "mp3_44100_128"
 CACHE_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -61,41 +63,56 @@ def direction_prompts(maneuver: Maneuver, road_name: str, provider_instruction: 
   return f"{action.capitalize()} ahead{destination}.", f"Now {action}{destination}."
 
 
+def turn_signal_prompt(maneuver: Maneuver, road_name: str = "") -> str | None:
+  if maneuver in (Maneuver.LEFT, Maneuver.RIGHT):
+    direction = maneuver.value
+    road = road_name.strip().rstrip(".")
+    destination = f" onto {road}" if road else ""
+    return f"Use your {direction} turn signal to turn {direction}{destination}."
+  return None
+
+
 class VoiceAnnouncementScheduler:
   def __init__(self):
     self.step_id: str | None = None
     self.announced: set[str] = set()
+    self.matching_signal_seen = False
 
   def candidate(self, step_id: str, maneuver: Maneuver, road_name: str,
-                distance_m: float, speed_mps: float, provider_instruction: str = "") -> VoiceCue | None:
+                distance_m: float, speed_mps: float, provider_instruction: str = "",
+                *, matching_signal: bool | None = None) -> VoiceCue | None:
     if step_id != self.step_id:
       self.step_id = step_id
       self.announced.clear()
+      self.matching_signal_seen = False
+    if matching_signal is True:
+      self.matching_signal_seen = True
 
     early_text, now_text = direction_prompts(maneuver, road_name, provider_instruction)
     early_distance = min(450.0, max(120.0, speed_mps * 12.0))
     now_distance = min(80.0, max(25.0, speed_mps * 2.5))
     if distance_m <= now_distance and "now" not in self.announced:
       return VoiceCue("now", now_text, 25)
+    signal_distance = min(450.0, max(120.0, speed_mps * 15.0))
+    signal_text = turn_signal_prompt(maneuver, road_name)
+    if (signal_text is not None and matching_signal is False and not self.matching_signal_seen
+        and now_distance < distance_m <= signal_distance and "signal" not in self.announced and "now" not in self.announced):
+      return VoiceCue("signal", signal_text, 20)
     if distance_m <= early_distance and "early" not in self.announced and "now" not in self.announced:
       return VoiceCue("early", early_text, 15)
     return None
 
   def mark_announced(self, cue: VoiceCue) -> None:
     self.announced.add(cue.phase)
+    if cue.phase == "signal":
+      self.announced.add("early")
 
 
-def _generate_mp3(api_key: str, voice_id: str, text: str) -> bytes:
-  url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream?output_format={OUTPUT_FORMAT}"
+def _generate_mp3(api_key: str, text: str) -> bytes:
+  url = f"https://api.elevenlabs.io/v1/text-to-speech/{VOICE_ID}?output_format={OUTPUT_FORMAT}"
   body = json.dumps({
-    "text": text,
+    "text": f"{PACING_TAG} {text}",
     "model_id": MODEL_ID,
-    "voice_settings": {
-      "stability": 0.72,
-      "similarity_boost": 0.78,
-      "style": 0.08,
-      "use_speaker_boost": True,
-    },
   }).encode()
   request = urllib.request.Request(url, data=body, method="POST", headers={
     "Accept": "audio/mpeg",
@@ -113,9 +130,8 @@ def _generate_mp3(api_key: str, voice_id: str, text: str) -> bytes:
 
 
 class ElevenLabsSpeechCache:
-  def __init__(self, api_key: str | None, voice_id: str | None):
+  def __init__(self, api_key: str | None):
     self.api_key = api_key or ""
-    self.voice_id = voice_id or ""
     self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="koalanav-voice")
     self.futures: dict[str, Future[Path]] = {}
     self.reported_failures: set[str] = set()
@@ -123,10 +139,10 @@ class ElevenLabsSpeechCache:
 
   @property
   def enabled(self) -> bool:
-    return bool(self.api_key and self.voice_id)
+    return bool(self.api_key)
 
   def cache_key(self, text: str) -> str:
-    identity = json.dumps({"model": MODEL_ID, "voice": self.voice_id, "text": text}, sort_keys=True).encode()
+    identity = json.dumps({"model": MODEL_ID, "voice": VOICE_ID, "pacing": PACING_TAG, "text": text}, sort_keys=True).encode()
     return hashlib.sha256(identity).hexdigest()
 
   def prepare(self, text: str) -> None:
@@ -172,7 +188,7 @@ class ElevenLabsSpeechCache:
     with tempfile.TemporaryDirectory(prefix="koalanav-voice-", dir=cache_dir) as temp_dir:
       source = Path(temp_dir) / "speech.mp3"
       converted = Path(temp_dir) / "speech.wav"
-      source.write_bytes(_generate_mp3(self.api_key, self.voice_id, text))
+      source.write_bytes(_generate_mp3(self.api_key, text))
       subprocess.run([
         ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
         "-af", "loudnorm=I=-18:TP=-1.5:LRA=7", "-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le", str(converted),

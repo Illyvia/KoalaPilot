@@ -1,6 +1,11 @@
 import itertools
+import json
+import os
+from dataclasses import dataclass, replace
+from functools import cache
+from pathlib import Path
+
 import numpy as np
-from dataclasses import dataclass
 
 import openpilot.common.transformations.orientation as orient
 
@@ -36,6 +41,44 @@ class _NoneCameraConfig(CameraConfig):
   focal_length: float = 0
 
 @dataclass(frozen=True)
+class WebcamCameraConfig(CameraConfig):
+  focal_length_y: float
+  center_x: float
+  center_y: float
+  distortion: tuple[float, ...]
+
+  @property
+  def intrinsics(self):
+    return np.array([
+      [self.focal_length, 0.0, self.center_x],
+      [0.0, self.focal_length_y, self.center_y],
+      [0.0, 0.0, 1.0],
+    ])
+
+  def rotated_180(self):
+    return replace(self, center_x=self.width - 1 - self.center_x, center_y=self.height - 1 - self.center_y)
+
+
+@cache
+def load_webcam_calibration(path: str) -> WebcamCameraConfig:
+  data = json.loads(Path(path).read_text(encoding="utf-8"))
+  width, height = data["width"], data["height"]
+  fx, fy, cx, cy = (float(data[key]) for key in ("fx", "fy", "cx", "cy"))
+  distortion = tuple(float(value) for value in data["distortion"])
+  if (type(width) is not int or type(height) is not int or width <= 0 or height <= 0 or width % 2 or height % 2
+      or not np.isfinite((fx, fy, cx, cy, *distortion)).all() or fx <= 0 or fy <= 0
+      or not (0 <= cx < width and 0 <= cy < height) or len(distortion) not in (4, 5, 8, 12, 14)):
+    raise ValueError(f"Invalid webcam calibration in {path}")
+  return WebcamCameraConfig(width, height, fx, fy, cx, cy, distortion)
+
+
+def get_webcam_calibration(wide: bool = False) -> WebcamCameraConfig:
+  key = "WIDE_CAM_CALIBRATION" if wide else "ROAD_CAM_CALIBRATION"
+  if not (path := os.getenv(key)):
+    raise ValueError(f"{key} must point to the measured calibration JSON for this road webcam")
+  return load_webcam_calibration(path)
+
+@dataclass(frozen=True)
 class DeviceCameraConfig:
   narrow_road: CameraConfig
   cabin: CameraConfig
@@ -69,6 +112,17 @@ DEVICE_CAMERAS: dict[tuple[str, str], DeviceCameraConfig] = {
 }
 prods = itertools.product(('tici', 'tizi', 'mici'), (('ar0231', _ar_ox_config), ('ox03c10', _ar_ox_config), ('os04c10', _os_config)))
 DEVICE_CAMERAS.update({(d, c[0]): c[1] for d, c in prods})
+
+
+def get_device_camera_config(device_type: str, sensor: str) -> DeviceCameraConfig:
+  config = DEVICE_CAMERAS[(device_type, sensor)]
+  if device_type == "pc" and os.getenv("USE_WEBCAM") is not None:
+    narrow = get_webcam_calibration()
+    if os.getenv("ROAD_CAM_ROTATE_180") == "1":
+      narrow = narrow.rotated_180()
+    wide = get_webcam_calibration(wide=True) if os.getenv("WIDE_CAM") else narrow
+    return DeviceCameraConfig(narrow, config.cabin, wide)
+  return config
 
 # device/mesh : x->forward, y-> right, z->down
 # view : x->right, y->down, z->forward

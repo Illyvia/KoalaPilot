@@ -16,6 +16,7 @@ from openpilot.selfdrive.modeld.helpers import usbgpu_compiled
 
 BACKLIGHT_OFFROAD = 65 if HARDWARE.get_device_type() == "mici" else 50
 PARAM_UPDATE_TIME = 1 / 5.0
+PHONE_IMU_STATUS_TIMEOUT_NS = 750_000_000
 
 
 class UIStatus(Enum):
@@ -60,6 +61,7 @@ class UIState:
         "testJoystick",
         "rawAudioData",
         "koalaNavPlan",
+        "koalaPhoneImuState",
       ]
     )
 
@@ -111,6 +113,12 @@ class UIState:
   @property
   def engaged(self) -> bool:
     return self.started and self.sm["selfdriveState"].enabled
+
+  @property
+  def phone_imu_connected(self) -> bool:
+    service = "koalaPhoneImuState"
+    age = time.monotonic_ns() - self.sm.logMonoTime[service]
+    return self.sm.valid[service] and 0 <= age < PHONE_IMU_STATUS_TIMEOUT_NS and self.sm[service].connected
 
   def is_onroad(self) -> bool:
     return self.started

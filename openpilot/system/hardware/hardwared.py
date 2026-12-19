@@ -439,9 +439,14 @@ def hardware_thread(end_event, hw_queue) -> None:
     rising_edge_started = should_start and not should_start_prev
     status_packet_interval = 1. if show_alert else 600.
     if rising_edge_started or (count % int(status_packet_interval / DT_HW)) == 0:
+      try:
+        panda_status = [strip_deprecated_keys(p.to_dict()) for p in pandaStates]
+      except RuntimeError:
+        cloudlog.exception("Could not serialize Panda state for the status packet")
+        panda_status = None
       dat = {
         'count': count,
-        'pandaStates': [strip_deprecated_keys(p.to_dict()) for p in pandaStates],
+        'pandaStates': panda_status,
         'peripheralState': strip_deprecated_keys(peripheralState.to_dict()),
         'location': (strip_deprecated_keys(sm["gpsLocationExternal"].to_dict()) if sm.alive["gpsLocationExternal"] else None),
         'deviceState': strip_deprecated_keys(msg.to_dict())

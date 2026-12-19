@@ -1,14 +1,44 @@
 import math
+import os
+from functools import cache
+
+import numpy as np
 import pyray as rl
+from openpilot.common.hardware import PC
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.filter_simple import FirstOrderFilter
 
+DESKTOP_HUD = PC and os.getenv("DESKTOP_UI_FULLSCREEN") == "1"
+
+
+@cache
+def _smooth_ball(radius: int, top: tuple[int, int, int, int], bottom: tuple[int, int, int, int]) -> rl.Texture:
+  size = radius * 8
+  axis = np.arange(size, dtype=np.float32) + 0.5 - size / 2
+  distance = np.hypot(axis[:, None], axis[None, :])
+  gradient = np.linspace(top, bottom, size)
+  pixels = np.broadcast_to(gradient[:, None], (size, size, 4)).copy()
+  pixels[:, :, 3] *= np.clip(size / 2 + 0.5 - distance, 0, 1)
+  rgba = np.ascontiguousarray(np.rint(pixels), dtype=np.uint8)
+  image = rl.gen_image_color(size, size, rl.BLANK)
+  texture = rl.load_texture_from_image(image)
+  rl.unload_image(image)
+  buffer = rl.ffi.from_buffer(rgba)
+  rl.update_texture(texture, rl.ffi.cast("const void *", buffer))
+  rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+  return texture
+
 
 def draw_circle_gradient(center_x: float, center_y: float, radius: int,
                          top: rl.Color, bottom: rl.Color) -> None:
+  if DESKTOP_HUD:
+    texture = _smooth_ball(radius, (top.r, top.g, top.b, top.a), (bottom.r, bottom.g, bottom.b, bottom.a))
+    rl.draw_texture_ex(texture, rl.Vector2(center_x - radius, center_y - radius), 0, 0.25, rl.WHITE)
+    return
+
   # Draw a square with the gradient
   rl.draw_rectangle_gradient_v(int(center_x - radius), int(center_y - radius),
                                radius * 2, radius * 2,
