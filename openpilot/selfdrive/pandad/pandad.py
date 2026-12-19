@@ -1,67 +1,102 @@
 #!/usr/bin/env python3
-# simple pandad wrapper that updates the panda first
+# Identify the external Koala before considering internal Panda recovery.
 import os
-import usb1
-import time
 import signal
+import time
 import subprocess
 
-from panda import Panda, PandaDFU, PandaProtocolMismatch, McuType, FW_PATH
+from panda import Panda, PandaDFU
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
-from openpilot.common.hardware import HARDWARE
+from openpilot.common.hardware import HARDWARE, PC
+from openpilot.common.koala_hardware import KoalaIdentityError, is_koala_firmware_version, probe_koala_handle
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.koala_hardware import KoalaHardwareInfo, identify_koala_hardware, probe_koala_hardware
 
 
-def get_expected_signature() -> bytes:
-  fn = os.path.join(FW_PATH, McuType.H7.config.app_fn)
-  return Panda.get_signature_from_firmware(fn)
-
-def flash_panda(panda_serial: str) -> KoalaHardwareInfo | None:
-  panda = Panda(panda_serial)
+def panda_ready() -> bool:
+  """Is the panda up and running the firmware we ship?"""
   try:
-    panda_version = "bootstub" if panda.bootstub else panda.get_version()
-    koala_info = identify_koala_hardware(panda, panda_version)
-    if koala_info is not None:
-      cloudlog.event(
-        "koalapilot.koala_connected",
-        serial=panda_serial,
-        version=panda_version,
-        **koala_info.log_fields(),
-      )
-      return koala_info
+    # a healthy panda answers on SPI within ~200ms of reset
+    if not Panda.wait_for_panda(None, timeout=1):
+      cloudlog.warning("no panda found")
+      return False
+    with Panda(cli=False) as p:
+      if p.bootstub:
+        cloudlog.warning(f"panda stuck in bootstub, version {p.get_version()}")
+        return False
+      if not p.up_to_date():
+        cloudlog.warning(f"panda firmware out of date, version {p.get_version()}")
+        return False
+      return True
+  except Exception:
+    # e.g. SPI protocol mismatch with old firmware
+    cloudlog.exception("pandad.panda_check_failed")
+    return False
 
-    fw_signature = get_expected_signature()
-    internal_panda = panda.is_internal()
-    panda_signature = b"" if panda.bootstub else panda.get_signature()
-    cloudlog.warning(f"Panda {panda_serial} connected, version: {panda_version}, signature {panda_signature.hex()[:16]}, expected {fw_signature.hex()[:16]}")
 
-    if panda.bootstub or panda_signature != fw_signature:
-      cloudlog.info("Panda firmware out of date, update required")
-      panda.flash()
-      cloudlog.info("Done flashing")
+def flash_panda() -> None:
+  """Reflash bootstub + app from the ST bootloader. Works from any state the panda can be in."""
+  cloudlog.warning("flashing panda")
+  HARDWARE.recover_internal_panda()
+  assert Panda.wait_for_dfu(None, timeout=5), "panda didn't enter DFU"
+  with PandaDFU(None) as dfu:
+    dfu.recover()
 
-    if panda.bootstub:
-      bootstub_version = panda.get_version()
-      cloudlog.info(f"Flashed firmware not booting, flashing development bootloader. {bootstub_version=}, {internal_panda=}")
-      if internal_panda:
-        HARDWARE.recover_internal_panda()
-      panda.recover(reset=(not internal_panda))
-      cloudlog.info("Done flashing bootstub")
+  assert Panda.wait_for_panda(None, timeout=5), "panda didn't boot into bootstub"
+  with Panda(cli=False) as p:
+    p.flash()
+  cloudlog.warning("done flashing panda")
 
-    if panda.bootstub:
-      cloudlog.info("Panda still not booting, exiting")
-      raise AssertionError
 
-    panda_signature = panda.get_signature()
-    if panda_signature != fw_signature:
-      cloudlog.info("Version mismatch after flashing, exiting")
-      raise AssertionError
-
+def find_koala() -> str | None:
+  """Probe USB without constructing Panda, which writes heartbeat and CAN settings on connect."""
+  serials = Panda.list(usb_only=True)
+  if not serials:
     return None
+  if len(serials) != 1:
+    raise KoalaIdentityError("Ambiguous USB interfaces. Connect one Koala at a time.")
+  context, handle, serial, bootstub = Panda.usb_connect(serials[0])
+  if handle is None or context is None:
+    raise KoalaIdentityError("Could not open USB interface for identification")
+  try:
+    if not serial or serial != serials[0]:
+      raise KoalaIdentityError("USB serial changed during identification")
+    if bootstub:
+      raise KoalaIdentityError("USB bootloader detected. Automatic recovery is disabled for external devices.")
+    info = probe_koala_handle(handle)
+    version = bytes(handle.controlRead(Panda.REQUEST_IN, 0xd6, 0, 0, 64, timeout=1000)).rstrip(b"\x00").decode("ascii")
+    if info is None:
+      if is_koala_firmware_version(version):
+        raise KoalaIdentityError("Koala hardware identity missing. Blocking Panda update.")
+      raise KoalaIdentityError("External USB device did not return a KOAL record")
+    # Unknown records still identify Koala for update protection. Only start the
+    # native driver when the schema and three CAN channels are understood.
+    if (info.schema_version, info.product_id, info.can_channel_count) != (1, 1, 3):
+      raise KoalaIdentityError("Unsupported Koala hardware record")
+    cloudlog.event("koalapilot.koala_connected", serial=serial, version=version, **info.log_fields())
+    return serial
   finally:
-    panda.close()
+    try:
+      handle.close()
+    finally:
+      context.close()
+
+
+def prepare_device(koala_requested: bool) -> tuple[list[str], dict[str, str]] | None:
+  env = dict(os.environ, MANAGER_DAEMON="pandad")
+  serial = find_koala()
+  if serial:
+    env["KOALAPILOT_DEVICE"] = "koala"
+    return ["./pandad", serial], env
+  if PC or koala_requested:
+    # A missing or reconnecting Koala must never trigger STM32 recovery.
+    return None
+
+  HARDWARE.reset_internal_panda()
+  if not panda_ready():
+    flash_panda()
+    assert panda_ready(), "panda not ready after flashing"
+  return ["./pandad"], env
 
 
 def main() -> None:
@@ -77,14 +112,11 @@ def main() -> None:
   do_exit = False
   signal.signal(signal.SIGINT, signal_handler)
 
-  # check health for lost heartbeat
+  koala_requested = os.environ.get("KOALAPILOT_DEVICE") == "koala"
+  # Check the internal SPI device only. USB Koala has a different health ABI.
   try:
-    for s in Panda.list():
+    for s in ([] if PC or koala_requested else Panda.spi_list()):
       with Panda(s) as p:
-        koala_info = probe_koala_hardware(p)
-        if koala_info is not None:
-          cloudlog.event("koalapilot.koala_detected", serial=s, **koala_info.log_fields())
-          continue
         health = p.health()
         if p.is_internal() and health["heartbeat_lost"]:
           Params().put_bool("PandaHeartbeatLost", True, block=True)
@@ -96,40 +128,20 @@ def main() -> None:
   while not do_exit:
     try:
       cloudlog.event("pandad.flash_and_connect", count=count)
-      if (count % 2) == 0:
-        HARDWARE.reset_internal_panda()
-      else:
-        HARDWARE.recover_internal_panda()
       count += 1
 
-      # Flash all Pandas in DFU mode
-      for serial in PandaDFU.list():
-        cloudlog.info(f"Panda in DFU mode found, flashing recovery {serial}")
-        PandaDFU(serial).recover()
-        time.sleep(1)
-
-      panda_serials = Panda.list()
-      if len(panda_serials):
-        assert len(panda_serials) == 1
-        cloudlog.info(f"{len(panda_serials)} panda found, connecting - {panda_serials}")
-        koala_info = flash_panda(panda_serials[0])
-        if koala_info is not None:
-          os.environ["KOALAPILOT_DEVICE"] = "koala"
-        else:
-          os.environ.pop("KOALAPILOT_DEVICE", None)
-
-        # run real pandad
-        os.environ['MANAGER_DAEMON'] = 'pandad'
-        process = subprocess.Popen(["./pandad"], cwd=os.path.join(BASEDIR, "openpilot/selfdrive/pandad"))
-        process.wait()
-    # TODO: wrap all panda exceptions in a base panda exception
-    except (usb1.USBErrorNoDevice, usb1.USBErrorPipe):
-      # a panda was disconnected while setting everything up. let's try again
-      cloudlog.exception("Panda USB exception while setting up")
-    except PandaProtocolMismatch:
-      cloudlog.exception("pandad.protocol_mismatch")
+      device = prepare_device(koala_requested)
+      if device is None:
+        time.sleep(0.5)
+        continue
+      if do_exit:
+        break
+      command, env = device
+      process = subprocess.Popen(command, cwd=os.path.join(BASEDIR, "openpilot/selfdrive/pandad"), env=env)
+      process.wait()
     except Exception:
       cloudlog.exception("pandad.uncaught_exception")
+      time.sleep(1)
 
 
 if __name__ == "__main__":

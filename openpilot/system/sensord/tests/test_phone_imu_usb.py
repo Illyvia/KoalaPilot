@@ -110,6 +110,7 @@ class TestUsbMotion(unittest.TestCase):
       peer.sendall(frame(seal_packet(reply, key)))
       clock.return_value = 1_000_008_000_000
       self.assertIsNone(receiver.receive())
+      assert receiver.stream is not None
       self.assertIsNotNone(receiver.stream.estimate(1000.008))
 
       clock.return_value = 1_000_021_000_000
@@ -140,5 +141,6 @@ class TestUsbMotion(unittest.TestCase):
       session = str(uuid4())
       send_sample("accelerometer", 0, 100.200)
       self.assertIsNone(receiver.receive())
+      assert receiver.stream is not None
       self.assertEqual(receiver.stream.session, session)
       self.assertFalse(receiver.healthy(1000.200))

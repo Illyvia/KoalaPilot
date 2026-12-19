@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 
+#include "panda/board/health.h"
+
 class PandaCommsHandle;
 
 
@@ -38,6 +40,8 @@ public:
 
   explicit KoalaDevice(const KoalaHardwareRecord &record) : hardware(record) {}
 
+  bool supports_protocol(PandaCommsHandle &handle) const;
+  std::optional<health_t> read_health(PandaCommsHandle &handle) const;
   std::string pcb_revision() const;
   const KoalaHardwareRecord &hardware_info() const { return hardware; }
 

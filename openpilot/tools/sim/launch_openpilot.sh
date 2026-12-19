@@ -43,6 +43,5 @@ if [[ "$CI" ]]; then
 fi
 
 "$PYTHON_BIN" -c "from openpilot.selfdrive.test.helpers import set_params_enabled; set_params_enabled()"
-"$PYTHON_BIN" -c "from openpilot.common.params import Params; Params().put_bool('ExperimentalMode', False)"
 
-cd $OPENPILOT_DIR/system/manager && exec "$PYTHON_BIN" ./manager.py
+cd "$OPENPILOT_DIR/system/manager" && exec "$PYTHON_BIN" ./manager.py

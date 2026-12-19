@@ -64,8 +64,8 @@ def render(events, start, duration, output):
 
   rl.set_trace_log_level(rl.TraceLogLevel.LOG_WARNING)
   rl.set_config_flags(rl.ConfigFlags.FLAG_WINDOW_HIDDEN)
-  rl.init_window(64, 64, "KoalaPilot offline replay")
-  target = rl.load_render_texture(WIDTH, HEIGHT)
+  # The software backend renders directly into a top-down RGBA screen buffer.
+  rl.init_window(WIDTH, HEIGHT, "KoalaPilot offline replay")
   font_path = REPO / "openpilot" / "selfdrive" / "assets" / "fonts" / "Inter-SemiBold.ttf"
   font = rl.load_font_ex(str(font_path), 64, None, 0)
   text = ReplayText(font)
@@ -76,7 +76,7 @@ def render(events, start, duration, output):
   renderer.clock = lambda: current / 1e9
   view = rl.Rectangle(0, 0, WIDTH, HEIGHT)
   ffmpeg = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-n", "-f", "rawvideo", "-pixel_format", "rgba",
-            "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", str(FPS), "-i", "-", "-an",
+            "-video_size", f"{WIDTH}x{HEIGHT}", "-framerate", str(FPS), "-i", "pipe:0", "-an",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-movflags", "+faststart", str(output)]
   written = model_count = 0
@@ -113,23 +113,24 @@ def render(events, start, duration, output):
             allow_throttle = True
           radar = latest.get("radarState") if updated_radar and not updated_model else None
           renderer.ingest(radar_state=radar, car_state=car, engaged=bool(state.enabled) if state is not None else lateral,
-                          experimental=bool(state.experimentalMode) if state is not None else False,
+                          experimental=bool(state.deprecated.experimentalMode) if state is not None else False,
                           allow_throttle=allow_throttle, lat_active=lateral)
           if current < begin:
             continue
-          rl.begin_texture_mode(target)
+          rl.begin_drawing()
           try:
             rl.clear_background(rl.BLACK)
             renderer.draw(view)
             show_labels(text, car, lateral, (current - origin) / 1e9)
+            image = rl.load_image_from_screen()
+            try:
+              if (image.width, image.height, image.format) != (WIDTH, HEIGHT, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8):
+                raise RuntimeError("Unexpected replay framebuffer dimensions or format")
+              encoder.stdin.write(native.ffi.buffer(image.data, WIDTH * HEIGHT * 4))
+            finally:
+              rl.unload_image(image)
           finally:
-            rl.end_texture_mode()
-          image = rl.load_image_from_texture(target.texture)
-          try:
-            rl.image_flip_vertical(image)
-            encoder.stdin.write(native.ffi.buffer(image.data, WIDTH * HEIGHT * 4))
-          finally:
-            rl.unload_image(image)
+            rl.end_drawing()
           written += 1
       finally:
         encoder.stdin.close()
@@ -137,7 +138,6 @@ def render(events, start, duration, output):
         raise RuntimeError("FFmpeg could not encode the replay.")
   finally:
     rl.unload_font(font)
-    rl.unload_render_texture(target)
     rl.close_window()
   print(f"Rendered {written} frames from {model_count} recorded model messages to {output}")
 

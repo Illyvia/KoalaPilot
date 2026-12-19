@@ -66,7 +66,7 @@ class PhoneLocationTest(TestCase):
                     recv_time=dict.fromkeys(GPS_SERVICES, 1000.020),
                     messages={LOCATION_SERVICE: event.koalaPhoneLocation})
     nav_fix = read_gps(sm, 1000.021)
-    self.assertIsNotNone(nav_fix)
+    assert nav_fix is not None
     self.assertAlmostEqual(nav_fix.latitude, fix["latitude"])
     self.assertFalse(nav_fix.bearing_valid)
     self.assertEqual(nav_fix.speed, 0.0)

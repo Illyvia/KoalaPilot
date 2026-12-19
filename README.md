@@ -5,8 +5,7 @@
 <p>
   <b>KoalaPilot is an openpilot fork for Koala automotive interface hardware.</b>
   <br>
-  The project is adapting openpilot's host communication layer for the
-  RP2350-based Koala three-CAN interface.
+  This fork integrates openpilot 1.0 with the RP2350-based Koala three-CAN interface.
 </p>
 
 <h3>
@@ -17,9 +16,9 @@
   <a href="https://github.com/commaai/openpilot">Upstream repository</a>
 </h3>
 
-**Development status:** the fork and project identity are established. Koala is
-not yet a drop-in replacement for Panda; USB bulk-CAN compatibility, firmware
-version handling, and physical-board testing remain in progress.
+**Development build.** KoalaPilot 1.0 includes Rev0.3 USB protocol checks
+and offline tests. Physical compatibility and real-time performance still
+need validation on the intended hardware.
 
 [![KoalaPilot tests](https://github.com/coolinventor1/KoalaPilot/actions/workflows/tests.yaml/badge.svg)](https://github.com/coolinventor1/KoalaPilot/actions/workflows/tests.yaml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -40,13 +39,12 @@ large, fragile mechanical rename.
 </table>
 
 
-Using upstream openpilot in a car
-------
+## Using upstream openpilot in a car
 
 To use openpilot in a car, you need four things:
-1. **Supported Device:** a comma four, available at [comma.ai/shop/comma-four](https://www.comma.ai/shop/comma-four).
+1. **Supported Device:** a comma four, available at [comma.ai/shop/comma-four](https://comma.ai/shop/comma-four).
 2. **Software:** The setup procedure for the comma four allows users to enter a URL for custom software. Use the URL `openpilot.comma.ai` to install the release version.
-3. **Supported Car:** Ensure that you have one of [the 300+ supported cars](docs/CARS.md).
+3. **Supported Car:** Ensure that you have one of [the 325+ supported cars](docs/CARS.md).
 4. **Car Harness:** You will also need a [car harness](https://comma.ai/shop/car-harness) to connect your comma four to your car.
 
 We have detailed instructions for [how to install the harness and device in a car](https://comma.ai/setup). Note that it's possible to run openpilot on [other hardware](https://blog.comma.ai/self-driving-car-for-free/), although it's not plug-and-play.
@@ -67,33 +65,29 @@ For [chestnut](https://comma.ai/shop/chestnut), use the following installer URLs
 
 | branch                       | URL                                                        | description                                                                         |
 |------------------------------|------------------------------------------------------------|-------------------------------------------------------------------------------------|
-| `release-chestnut`           | installer.comma.ai/commaai/release-chestnut                | This is openpilot's release branch.                                                 |
-| `release-chestnut-staging`   | installer.comma.ai/commaai/release-chestnut-staging        | This is the staging branch for releases. Use it to get new releases slightly early. |
 | `nightly-chestnut`           | installer.comma.ai/commaai/nightly-chestnut                | This is the bleeding edge development branch. Do not expect this to be stable.      |
 | `nightly-chestnut-dev`       | installer.comma.ai/commaai/nightly-chestnut-dev            | Same as nightly, but includes experimental development features for some cars.      |
 
-To start developing KoalaPilot
-------
+## To start developing KoalaPilot
 
 KoalaPilot is developed in this fork. Its foundation is [openpilot](https://github.com/commaai/openpilot), developed by [comma](https://comma.ai/) and its contributors.
 
 * Join the [community Discord](https://discord.comma.ai)
 * Check out [the contributing docs](docs/CONTRIBUTING.md)
-* Check out the [openpilot tools](openpilot/tools/)
-* Code documentation lives at https://docs.comma.ai
+* Check out the [openpilot tools](tools/)
+* Code documentation lives at [docs.comma.ai](https://docs.comma.ai)
 * Information about running openpilot lives on the [community wiki](https://github.com/commaai/openpilot/wiki)
 
 Want to get paid to work on openpilot? [comma is hiring](https://comma.ai/jobs#open-positions) and offers lots of [bounties](https://comma.ai/bounties) for external contributors.
 
-Safety and Testing
-----
+## Safety and Testing
 
 * openpilot observes [ISO26262](https://en.wikipedia.org/wiki/ISO_26262) guidelines, see [SAFETY.md](docs/SAFETY.md) for more details.
 * openpilot has software-in-the-loop [tests](.github/workflows/tests.yaml) that run on every commit.
-* The code enforcing the safety model lives in panda and is written in C, see [code rigor](https://github.com/commaai/panda#code-rigor) for more details.
-* panda has software-in-the-loop [safety tests](https://github.com/commaai/panda/tree/master/tests/safety).
-* Internally, we have a hardware-in-the-loop Jenkins test suite that builds and unit tests the various processes.
-* panda has additional hardware-in-the-loop [tests](https://github.com/commaai/panda/blob/master/Jenkinsfile).
+* The code enforcing the safety model is written in C, see [opendbc](https://github.com/commaai/opendbc#code-rigor) and [panda](https://github.com/commaai/panda#code-rigor) code rigor for more details.
+* opendbc has software-in-the-loop [safety tests](https://github.com/commaai/opendbc/tree/master/opendbc/safety/tests) for every supported car.
+* Internally, we have a hardware-in-the-loop [test suite](alfred.toml) that builds and tests openpilot on device.
+* panda has additional hardware-in-the-loop [tests](https://github.com/commaai/panda/tree/master/tests/hitl).
 * We run the latest openpilot in a testing closet containing 10 comma devices continuously replaying routes.
 
 <details>

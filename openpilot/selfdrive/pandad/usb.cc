@@ -15,6 +15,9 @@ constexpr uint16_t PANDA_USB_VENDOR_ID = 0x3801;
 constexpr uint16_t PANDA_USB_PRODUCT_ID = 0xDDCC;
 constexpr int PANDA_USB_INTERFACE = 0;
 constexpr unsigned int KOALA_USB_BULK_READ_TIMEOUT_MS = 5;
+// Panda's SPI default of zero means an infinite wait in libusb. Keep USB
+// health polls and pending writes bounded when the board stops responding.
+constexpr unsigned int KOALA_USB_IO_TIMEOUT_MS = 100;
 
 libusb_context *init_usb_context() {
   libusb_context *context = nullptr;
@@ -149,8 +152,6 @@ void KoalaUsbHandle::handle_usb_issue(int err, const char *operation) {
   LOGE_100("Koala USB error %d (%s) in %s", err, libusb_error_name(err), operation);
   if (err == LIBUSB_ERROR_NO_DEVICE) {
     connected = false;
-  } else if (err != LIBUSB_ERROR_TIMEOUT) {
-    comms_healthy = false;
   }
 }
 
@@ -158,7 +159,8 @@ int KoalaUsbHandle::control_write(uint8_t request, uint16_t param1, uint16_t par
   if (!connected || impl->device == nullptr) return LIBUSB_ERROR_NO_DEVICE;
 
   constexpr uint8_t request_type = LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE;
-  const int result = libusb_control_transfer(impl->device, request_type, request, param1, param2, nullptr, 0, timeout);
+  const int result = libusb_control_transfer(impl->device, request_type, request, param1, param2, nullptr, 0,
+                                             timeout == 0 ? KOALA_USB_IO_TIMEOUT_MS : timeout);
   if (result < 0) handle_usb_issue(result, __func__);
   return result;
 }
@@ -168,7 +170,8 @@ int KoalaUsbHandle::control_read(uint8_t request, uint16_t param1, uint16_t para
   if (!connected || impl->device == nullptr) return LIBUSB_ERROR_NO_DEVICE;
 
   constexpr uint8_t request_type = LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE;
-  const int result = libusb_control_transfer(impl->device, request_type, request, param1, param2, data, length, timeout);
+  const int result = libusb_control_transfer(impl->device, request_type, request, param1, param2, data, length,
+                                             timeout == 0 ? KOALA_USB_IO_TIMEOUT_MS : timeout);
   if (result < 0) handle_usb_issue(result, __func__);
   return result;
 }
@@ -177,13 +180,14 @@ int KoalaUsbHandle::bulk_write(unsigned char endpoint, unsigned char *data, int 
   if (!connected || impl->device == nullptr) return LIBUSB_ERROR_NO_DEVICE;
 
   int transferred = 0;
-  const int result = libusb_bulk_transfer(impl->device, endpoint, data, length, &transferred, timeout);
+  const int result = libusb_bulk_transfer(impl->device, endpoint, data, length, &transferred,
+                                         timeout == 0 ? KOALA_USB_IO_TIMEOUT_MS : timeout);
   if (result == LIBUSB_ERROR_TIMEOUT) {
     LOGW("Koala USB transmit buffer full");
   } else if (result != LIBUSB_SUCCESS) {
     handle_usb_issue(result, __func__);
+    return result;
   } else if (transferred != length) {
-    comms_healthy = false;
     LOGE("Koala USB short write: %d of %d bytes", transferred, length);
   }
   return transferred;
@@ -199,10 +203,11 @@ int KoalaUsbHandle::bulk_read(unsigned char endpoint, unsigned char *data, int l
   const unsigned int read_timeout = timeout == 0 ? KOALA_USB_BULK_READ_TIMEOUT_MS : timeout;
   const int result = libusb_bulk_transfer(impl->device, endpoint, data, length, &transferred, read_timeout);
   if (result == LIBUSB_ERROR_OVERFLOW) {
-    comms_healthy = false;
     LOGE_100("Koala USB receive overflow");
+    return result;
   } else if (result != LIBUSB_SUCCESS && result != LIBUSB_ERROR_TIMEOUT) {
     handle_usb_issue(result, __func__);
+    return result;
   }
   return transferred;
 }

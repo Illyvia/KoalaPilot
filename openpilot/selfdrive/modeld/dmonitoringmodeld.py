@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import os
-from openpilot.selfdrive.modeld.helpers import MODELS_DIR, get_tg_input_devices
+import base64
+from openpilot.selfdrive.modeld.helpers import MODELS_DIR, load_oob
 from tinygrad.tensor import Tensor
 import time
 import pickle
@@ -16,16 +17,13 @@ from openpilot.common.realtime import config_realtime_process
 from openpilot.common.transformations.model import DM_INPUT_SIZE, dmonitoringmodel_intrinsics
 from openpilot.common.transformations.camera import _ar_ox_fisheye, _os_fisheye
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
-from openpilot.common.file_chunker import open_file_chunked
 from openpilot.selfdrive.modeld.parse_model_outputs import sigmoid, safe_exp
 
-PROCESS_NAME = "openpilot.selfdrive.modeld.dmonitoringmodeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
 MODEL_PKL_PATH = MODELS_DIR / 'dmonitoring_model_tinygrad.pkl'
 MODEL_ONNX_PATH = MODELS_DIR / 'dmonitoring_model.onnx'
 USE_OPENVINO = (PC and 'USE_WEBCAM' in os.environ and os.getenv('MODEL_ONNX_RUNTIME') == '1' and
                 os.getenv('MODEL_OPENVINO_DEVICE', '').strip().upper() == 'GPU')
-METADATA_PATH = MODELS_DIR / 'dmonitoring_model_metadata.pkl'
 
 
 def create_driver_monitoring_session():
@@ -80,28 +78,34 @@ class ModelState:
   output: np.ndarray
 
   def __init__(self, cam_w: int, cam_h: int):
-    self.DEV = get_tg_input_devices(PROCESS_NAME, usbgpu=False)['DEV']
-    with open(METADATA_PATH, 'rb') as f:
-      model_metadata = pickle.load(f)
-      self.input_shapes = model_metadata['input_shapes']
-      self.output_slices = model_metadata['output_slices']
+    self.ort_session = create_driver_monitoring_session() if USE_OPENVINO else None
+    self.frame_buf_params = get_nv12_info(cam_w, cam_h)
+    if self.ort_session is not None:
+      self.luma_warp = LumaWarp(cam_w, cam_h, self.frame_buf_params[0])
+      self.input_shapes = {i.name: tuple(i.shape) for i in self.ort_session.get_inputs()}
+      metadata = self.ort_session.get_modelmeta().custom_metadata_map
+    else:
+      jits = load_oob(MODEL_PKL_PATH)
+      self.DEV = jits['input_specs']['input_img'][2]
+      self.input_shapes = jits['metadata']['input_shapes']
+      metadata = jits['metadata']['metadata']
+    self.output_slices = pickle.loads(base64.b64decode(metadata['output_slices']))
 
     self.numpy_inputs = {
       'calib': np.zeros(self.input_shapes['calib'], dtype=np.float32),
     }
 
-    self.frame_buf_params = get_nv12_info(cam_w, cam_h)
-    self.ort_session = create_driver_monitoring_session() if USE_OPENVINO else None
     if self.ort_session is not None:
-      self.luma_warp = LumaWarp(cam_w, cam_h, self.frame_buf_params[0])
-    else:
-      self.warp_inputs_np = {'transform': np.zeros((3,3), dtype=np.float32)}
-      self.warp_inputs = {k: Tensor(v, device='NPY') for k,v in self.warp_inputs_np.items()}
-      self.tensor_inputs = {k: Tensor(v, device='NPY').realize() for k,v in self.numpy_inputs.items()}
-      self._blob_cache: dict[int, Tensor] = {}
-      self.model_run = pickle.load(open_file_chunked(str(MODEL_PKL_PATH)))
-      with open(MODELS_DIR / f'dm_warp_{cam_w}x{cam_h}_tinygrad.pkl', "rb") as f:
-        self.image_warp = pickle.load(f)
+      return
+    self.warp_inputs_np = {'transform': np.zeros((3, 3), dtype=np.float32)}
+    self.warp_inputs = {k: Tensor(v, device='NPY') for k, v in self.warp_inputs_np.items()}
+    self.tensor_inputs = {k: Tensor(v, device=self.DEV).realize() for k,v in self.numpy_inputs.items()}
+    self.calib_host = Tensor(self.numpy_inputs['calib'], device='NPY')._buffer()
+    self._blob_cache : dict[int, Tensor] = {}
+    self.model_run = jits['run']
+    self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
+    with open(MODELS_DIR / f'dm_warp_{cam_w}x{cam_h}_tinygrad.pkl', "rb") as f:
+      self.image_warp = pickle.load(f)['run']
 
   def run(self, buf: VisionBuf, calib: np.ndarray, transform: np.ndarray) -> tuple[np.ndarray, float]:
     self.numpy_inputs['calib'][0,:] = calib
@@ -110,17 +114,22 @@ class ModelState:
     data = np.frombuffer(buf.data, dtype=np.uint8)
     if self.ort_session is not None:
       output, = self.ort_session.run(None, {'input_img': self.luma_warp(data, transform), 'calib': self.numpy_inputs['calib']})
-      output = output.flatten()
+      output = output.astype(np.float32).reshape(-1)
       if not np.isfinite(output).all():
         raise RuntimeError('OpenVINO driver-monitoring output is non-finite')
     else:
-      ptr = data.ctypes.data
-      # There is a ringbuffer of imgs, just cache tensors pointing to all of them.
+      self.tensor_inputs['calib']._buffer().copy_from(self.calib_host)
+
+      ptr = np.frombuffer(buf.data, dtype=np.uint8).ctypes.data
+      # There is a ringbuffer of imgs, just cache tensors pointing to all of them
       if ptr not in self._blob_cache:
         self._blob_cache[ptr] = Tensor.from_blob(ptr, (self.frame_buf_params[3],), dtype='uint8', device=self.DEV)
-      self.warp_inputs_np['transform'][:] = transform
-      self.tensor_inputs['input_img'] = self.image_warp(self._blob_cache[ptr], self.warp_inputs['transform'])
-      output = self.model_run(**self.tensor_inputs).numpy().flatten()
+
+      self.warp_inputs_np['transform'][:] = transform[:]
+      self.tensor_inputs['input_img'] = self.image_warp(input_frame=self._blob_cache[ptr], M_inv=self.warp_inputs['transform'])
+
+      self.model_run(output_buffers=self.outputs, **self.tensor_inputs)
+      output = self.outputs['outputs'].numpy().astype(np.float32).reshape(-1)
 
     t2 = time.perf_counter()
     return output, t2 - t1
@@ -174,9 +183,11 @@ def main():
   while not vipc_client.connect(False):
     time.sleep(0.1)
   assert vipc_client.is_connected()
+  cam_w, cam_h = vipc_client.width, vipc_client.height
+  assert cam_w is not None and cam_h is not None
   cloudlog.warning(f"connected with buffer size: {vipc_client.buffer_len}")
 
-  model = ModelState(vipc_client.width, vipc_client.height)
+  model = ModelState(cam_w, cam_h)
   cloudlog.warning("models loaded, dmonitoringmodeld starting")
 
   sm = SubMaster(["extrinsicsCalibration"])

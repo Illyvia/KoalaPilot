@@ -19,6 +19,10 @@ Panda::Panda(std::string serial) {
     if (!koala_device.has_value()) {
       throw std::runtime_error("Koala USB device did not return a valid KOAL hardware record");
     }
+    if (!koala_device->supports_protocol(*handle)) {
+      LOGE("Koala returned an unsupported health or CAN packet version");
+      throw std::runtime_error("Koala protocol mismatch");
+    }
     const auto &info = koala_device->hardware_info();
     LOGW("connected to Koala %s over USB: PCB %s, %u CAN channels, capabilities 0x%x",
          handle->hw_serial.c_str(), koala_device->pcb_revision().c_str(), info.can_channel_count, info.capabilities);
@@ -32,14 +36,6 @@ Panda::Panda(std::string serial) {
   // native KoalaPilot type to the rest of openpilot.
   hw_type = is_koala() ? cereal::PandaState::PandaType::KOALA : get_hw_type();
   can_reset_communications();
-}
-
-bool Panda::connected() {
-  return handle->connected;
-}
-
-bool Panda::comms_healthy() {
-  return handle->comms_healthy;
 }
 
 std::string Panda::hw_serial() {
@@ -67,7 +63,7 @@ std::string Panda::serial_read(int port_number) {
 
   // Make only one bounded request for Koala debug output in the CAN loop.
   do {
-    int bytes_read = handle->control_read(0xe0, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE, timeout);
+    int bytes_read = handle->control_read(koala_usb ? 0xe0 : 0xb6, port_number, 0, (unsigned char *)buffer, USBPACKET_MAX_SIZE, timeout);
     if (bytes_read <= 0) {
       break;
     }
@@ -77,9 +73,6 @@ std::string Panda::serial_read(int port_number) {
   return ret;
 }
 
-void Panda::set_uart_baud(int uart, int rate) {
-  handle->control_write(0xe4, uart, int(rate / 300));
-}
 
 cereal::PandaState::PandaType Panda::get_hw_type() {
   unsigned char hw_query[1] = {0};
@@ -103,6 +96,7 @@ void Panda::set_ir_pwr(uint16_t ir_pwr) {
 }
 
 std::optional<health_t> Panda::get_state() {
+  if (is_koala()) return koala_device->read_health(*handle);
   health_t health {0};
   int err = handle->control_read(0xd2, 0, 0, (unsigned char*)&health, sizeof(health));
   return err >= 0 ? std::make_optional(health) : std::nullopt;
@@ -111,6 +105,7 @@ std::optional<health_t> Panda::get_state() {
 std::optional<can_health_t> Panda::get_can_state(uint16_t can_number) {
   can_health_t can_health {0};
   int err = handle->control_read(0xc2, can_number, 0, (unsigned char*)&can_health, sizeof(can_health));
+  if (is_koala() && err != sizeof(can_health)) return std::nullopt;
   return err >= 0 ? std::make_optional(can_health) : std::nullopt;
 }
 
@@ -125,11 +120,6 @@ std::optional<std::vector<uint8_t>> Panda::get_firmware_version() {
   return ((read_1 == 64) && (read_2 == 64)) ? std::make_optional(fw_sig_buf) : std::nullopt;
 }
 
-std::optional<std::string> Panda::get_serial() {
-  char serial_buf[17] = {'\0'};
-  int err = handle->control_read(0xd0, 0, 0, (uint8_t*)serial_buf, 16);
-  return err >= 0 ? std::make_optional(serial_buf) : std::nullopt;
-}
 
 bool Panda::up_to_date() {
   if (auto fw_sig = get_firmware_version()) {
@@ -148,29 +138,16 @@ void Panda::set_power_saving(bool power_saving) {
   handle->control_write(0xe7, power_saving, 0);
 }
 
-void Panda::enable_deepsleep() {
-  handle->control_write(0xfb, 0, 0);
-}
 
 void Panda::send_heartbeat(bool engaged) {
   handle->control_write(0xf3, engaged, 0);
 }
 
-void Panda::set_can_speed_kbps(uint16_t bus, uint16_t speed) {
-  handle->control_write(0xde, bus, (speed * 10));
-}
 
 void Panda::set_can_fd_auto(uint16_t bus, bool enabled) {
   handle->control_write(0xe8, bus, enabled);
 }
 
-void Panda::set_data_speed_kbps(uint16_t bus, uint16_t speed) {
-  handle->control_write(0xf9, bus, (speed * 10));
-}
-
-void Panda::set_canfd_non_iso(uint16_t bus, bool non_iso) {
-  handle->control_write(0xfc, bus, non_iso);
-}
 
 static uint8_t len_to_dlc(uint8_t len) {
   if (len <= 8) {
@@ -227,7 +204,7 @@ void Panda::pack_can_buffer(const capnp::List<cereal::CanData>::Reader &can_data
 
 void Panda::can_send(const capnp::List<cereal::CanData>::Reader &can_data_list) {
   pack_can_buffer(can_data_list, [=](uint8_t* data, size_t size) {
-    handle->bulk_write(3, data, size, 5);
+    handle->bulk_write(3, data, size);
   });
 }
 
@@ -236,10 +213,11 @@ bool Panda::can_receive(std::vector<can_frame>& out_vec) {
   assert(receive_buffer_size + RECV_SIZE <= sizeof(receive_buffer));
 
   int recv = handle->bulk_read(0x81, &receive_buffer[receive_buffer_size], RECV_SIZE);
-  if (!comms_healthy()) {
+
+  if (recv < 0) {
+    receive_buffer_size = 0;
     return false;
   }
-
   if (PANDAD_MAXOUT) {
     static uint8_t junk[RECV_SIZE];
     handle->bulk_read(0xab, junk, RECV_SIZE - recv);
@@ -260,7 +238,7 @@ void Panda::can_reset_communications() {
 bool Panda::unpack_can_buffer(uint8_t *data, uint32_t &size, std::vector<can_frame> &out_vec) {
   int pos = 0;
 
-  while (pos <= size - sizeof(can_header)) {
+  while (pos + sizeof(can_header) <= size) {
     can_header header;
     memcpy(&header, &data[pos], sizeof(can_header));
 

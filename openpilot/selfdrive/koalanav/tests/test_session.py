@@ -17,7 +17,7 @@ def test_navigation_session_advances_after_passing_maneuver():
   )
   session = NavigationSession(MapboxRoute("route", coordinates, steps, 100.0, 20.0))
 
-  assert session.update(coordinates[0]).step_id == "first"
-  assert session.update(coordinates[2]).step_id == "first"
-  assert session.update(coordinates[4]).step_id == "second"
+  for index, expected in ((0, "first"), (2, "first"), (4, "second")):
+    step = session.update(coordinates[index])
+    assert step is not None and step.step_id == expected
   assert session.route_progress == 4

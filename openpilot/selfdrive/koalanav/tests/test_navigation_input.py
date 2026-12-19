@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 from openpilot.selfdrive.koalanav.koalanavd import _publish
 from openpilot.selfdrive.koalanav.navigation_input import (
   instruction_from_message, instruction_message, route_from_message, route_message,
@@ -5,16 +7,6 @@ from openpilot.selfdrive.koalanav.navigation_input import (
 from openpilot.selfdrive.koalanav.planner import (
   Coordinate, GpsFix, KoalaNavPlanner, Maneuver, NavInstruction, NavRoute,
 )
-
-
-class RecordingPubMaster:
-  def __init__(self):
-    self.service = None
-    self.message = None
-
-  def send(self, service, message):
-    self.service = service
-    self.message = message
 
 
 def test_navigation_messages_round_trip():
@@ -37,16 +29,18 @@ def test_published_shadow_plan_has_no_control_authority():
                                Coordinate(41.001, -88.0), 90.0, 456)
   gps = GpsFix(41.0, -88.0, 9.0, 0.0, 3.0, True, 789)
   plan = KoalaNavPlanner().update(True, "shadow", gps, route, instruction)
-  pm = RecordingPubMaster()
+  pm = Mock()
 
   _publish(pm, plan)
 
-  assert pm.service == "koalaNavPlan"
-  assert pm.message.which() == "koalaNavPlan"
-  assert pm.message.koalaNavPlan.mode == "shadow"
-  assert pm.message.koalaNavPlan.routeId == "route-42"
-  assert pm.message.koalaNavPlan.shadowPathValid
-  assert len(pm.message.koalaNavPlan.shadowPath) >= 2
-  assert pm.message.koalaNavPlan.roadName == ""
-  assert pm.message.koalaNavPlan.maneuverPointValid
-  assert not pm.message.koalaNavPlan.controlAllowed
+  pm.send.assert_called_once()
+  service, message = pm.send.call_args.args
+  assert service == "koalaNavPlan"
+  assert message.which() == "koalaNavPlan"
+  assert message.koalaNavPlan.mode == "shadow"
+  assert message.koalaNavPlan.routeId == "route-42"
+  assert message.koalaNavPlan.shadowPathValid
+  assert len(message.koalaNavPlan.shadowPath) >= 2
+  assert message.koalaNavPlan.roadName == ""
+  assert message.koalaNavPlan.maneuverPointValid
+  assert not message.koalaNavPlan.controlAllowed

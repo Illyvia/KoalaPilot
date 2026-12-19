@@ -176,7 +176,8 @@ class ElevenLabsSpeechCache:
       return None
 
   def _generate(self, cache_key: str, text: str) -> Path:
-    ffmpeg = shutil.which("ffmpeg")
+    # The video-only FFmpeg in the openpilot environment lacks WAV output and loudnorm.
+    ffmpeg = shutil.which("ffmpeg", path="/usr/bin") or shutil.which("ffmpeg")
     if ffmpeg is None:
       raise RuntimeError("ffmpeg is required for KoalaNav navigation speech")
     cache_dir = navigation_voice_cache_dir()

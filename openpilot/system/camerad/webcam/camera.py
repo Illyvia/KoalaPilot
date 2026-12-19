@@ -51,7 +51,7 @@ class Camera:
 
     self.cap = cv.VideoCapture(camera_id)
     if v4l2_road:
-      self.cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter_fourcc(*"MJPG"))
+      self.cap.set(cv.CAP_PROP_FOURCC, cv.VideoWriter.fourcc(*"MJPG"))
 
     width, height = calibration.size if calibration is not None else (1280, 720)
     self.cap.set(cv.CAP_PROP_FRAME_WIDTH, width)

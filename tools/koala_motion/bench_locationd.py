@@ -45,7 +45,6 @@ def run_test(bind: str, port: int, key: Path, timeout: float, transport: str = "
     os.environ[CONFIG_ENV] = str(profile)
 
     from openpilot.cereal import messaging
-    messaging.reset_context()
     publisher = messaging.PubMaster(["carState", "deviceState", "extrinsicsCalibration", "cameraOdometry"])
     subscriber = messaging.SubMaster([STATUS_SERVICE, "deviceMotion"])
 

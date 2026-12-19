@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+from itertools import pairwise
 from math import copysign, dist
 
 import numpy as np
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.selfdrive.locationd.calibrationd import HEIGHT_INIT
 from openpilot.selfdrive.ui.onroad.koalanav_minimap import KoalaNavMiniMap
@@ -37,6 +38,16 @@ PANEL_COLOR = rl.Color(0, 0, 0, 185)
 PANEL_BORDER_COLOR = rl.Color(55, 205, 255, 210)
 TEXT_COLOR = rl.Color(255, 255, 255, 255)
 SECONDARY_TEXT_COLOR = rl.Color(220, 235, 240, 230)
+
+
+def _draw_triangles(vertices: list[tuple[rl.Vector2, int]], color: rl.Color) -> None:
+  if not vertices:
+    return
+  points = np.array([(v.x, v.y) for v, _ in vertices], dtype=np.float32)
+  rgb = color.r | (color.g << 8) | (color.b << 16)
+  colors = np.array([rgb | (alpha << 24) for _, alpha in vertices], dtype=np.uint32)
+  rl.cpu.target_raylib()
+  rl.cpu.triangles(points, colors, rl.cpu.TRIANGLE_LIST)
 
 
 class KoalaNavRenderer(Widget):
@@ -139,7 +150,7 @@ class KoalaNavRenderer(Widget):
 
     prefix = [points[0]]
     remaining = distance_m
-    for start, end in zip(points, points[1:], strict=False):
+    for start, end in pairwise(points):
       segment_length = float(np.hypot(end[0] - start[0], end[1] - start[1]))
       if segment_length < 1e-3:
         continue
@@ -160,7 +171,7 @@ class KoalaNavRenderer(Widget):
       return points
 
     remaining = distance_m
-    for i, (start, end) in enumerate(zip(points, points[1:], strict=False)):
+    for i, (start, end) in enumerate(pairwise(points)):
       segment_length = float(np.hypot(end[0] - start[0], end[1] - start[1]))
       if segment_length < 1e-3:
         continue
@@ -215,39 +226,23 @@ class KoalaNavRenderer(Widget):
     projected_b = [self._project(forward, left, height, rect) for forward, left in edge_b]
 
     distances = [0.0]
-    for start, end in zip(points, points[1:], strict=False):
+    for start, end in pairwise(points):
       distances.append(distances[-1] + float(np.hypot(end[0] - start[0], end[1] - start[1])))
     total_distance = max(distances[-1], 1e-3)
     alpha_start = color.a if start_alpha is None else start_alpha
     alpha_end = color.a if end_alpha is None else end_alpha
     alphas = [round(alpha_start + (alpha_end - alpha_start) * distance / total_distance) for distance in distances]
 
-    texture = rl.get_shapes_texture()
-    source = rl.get_shapes_texture_rectangle()
-    texture_u = (source.x + source.width / 2.0) / texture.width
-    texture_v = (source.y + source.height / 2.0) / texture.height
-
-    def vertex(point: rl.Vector2, alpha: int) -> None:
-      rl.rl_color4ub(color.r, color.g, color.b, alpha)
-      rl.rl_tex_coord2f(texture_u, texture_v)
-      rl.rl_vertex2f(point.x, point.y)
-
     # Paint far-to-near so translucent sections overlap like one continuous road marking.
-    rl.rl_set_texture(texture.id)
-    rl.rl_begin(rl.RL_TRIANGLES)
+    vertices = []
     for i in range(len(points) - 2, -1, -1):
       a0, a1 = projected_a[i], projected_a[i + 1]
       b0, b1 = projected_b[i], projected_b[i + 1]
       if a0 is None or a1 is None or b0 is None or b1 is None:
         continue
-      vertex(a0, alphas[i])
-      vertex(b0, alphas[i])
-      vertex(a1, alphas[i + 1])
-      vertex(a1, alphas[i + 1])
-      vertex(b0, alphas[i])
-      vertex(b1, alphas[i + 1])
-    rl.rl_end()
-    rl.rl_set_texture(0)
+      vertices.extend([(a0, alphas[i]), (b0, alphas[i]), (a1, alphas[i + 1]),
+                       (a1, alphas[i + 1]), (b0, alphas[i]), (b1, alphas[i + 1])])
+    _draw_triangles(vertices, color)
 
   def _draw_arrow_head(self, rect: rl.Rectangle, base: tuple[float, float], tip: tuple[float, float],
                        height: float, width_m: float, color: rl.Color,
@@ -269,20 +264,8 @@ class KoalaNavRenderer(Widget):
     if base_a is not None and base_b is not None and projected_tip is not None:
       if min_screen_width:
         base_a, base_b = self._keep_arrow_head_legible(base_a, base_b, projected_tip, min_screen_width)
-      texture = rl.get_shapes_texture()
-      source = rl.get_shapes_texture_rectangle()
-      texture_u = (source.x + source.width / 2.0) / texture.width
-      texture_v = (source.y + source.height / 2.0) / texture.height
-      rl.rl_set_texture(texture.id)
-      rl.rl_begin(rl.RL_TRIANGLES)
-      for point, alpha in ((base_a, color.a if base_alpha is None else base_alpha),
-                           (base_b, color.a if base_alpha is None else base_alpha),
-                           (projected_tip, color.a if tip_alpha is None else tip_alpha)):
-        rl.rl_color4ub(color.r, color.g, color.b, alpha)
-        rl.rl_tex_coord2f(texture_u, texture_v)
-        rl.rl_vertex2f(point.x, point.y)
-      rl.rl_end()
-      rl.rl_set_texture(0)
+      base_opacity = color.a if base_alpha is None else base_alpha
+      _draw_triangles([(base_a, base_opacity), (base_b, base_opacity), (projected_tip, color.a if tip_alpha is None else tip_alpha)], color)
 
   @staticmethod
   def _keep_arrow_head_legible(base_a: rl.Vector2, base_b: rl.Vector2, tip: rl.Vector2,
@@ -310,7 +293,7 @@ class KoalaNavRenderer(Widget):
     if calibrated and nav.instructionValid and nav.maneuverPointValid and str(nav.maneuver) in ("left", "right", "uTurn"):
       maneuver = (float(nav.maneuverForward), float(nav.maneuverLeft))
       turn_distance = self._distance_along_path_nearest(points, maneuver)
-      path_length = sum(dist(start, end) for start, end in zip(points, points[1:], strict=False))
+      path_length = sum(dist(start, end) for start, end in pairwise(points))
       start_distance = max(0.0, turn_distance - TURN_ARROW_APPROACH_M)
       tip_distance = min(path_length, turn_distance + TURN_ARROW_AFTER_MANEUVER_M)
       if tip_distance - turn_distance >= TURN_ARROW_LENGTH_M:
@@ -382,7 +365,7 @@ class KoalaNavRenderer(Widget):
 
   def _render(self, rect: rl.Rectangle) -> None:
     sm = ui_state.sm
-    if sm.recv_frame["koalaNavPlan"] < ui_state.started_frame or not sm.all_checks(["koalaNavPlan"]):
+    if not ui_state.received_since_started("koalaNavPlan") or not sm.all_checks(["koalaNavPlan"]):
       return
 
     nav = sm["koalaNavPlan"]
@@ -392,7 +375,7 @@ class KoalaNavRenderer(Widget):
     has_path = nav.shadowPathValid and nav.routeMatched and len(nav.shadowPath) >= 2
     if has_path:
       calibration = sm["extrinsicsCalibration"]
-      calibrated = (sm.valid["extrinsicsCalibration"] and sm.recv_frame["extrinsicsCalibration"] >= ui_state.started_frame and
+      calibrated = (sm.valid["extrinsicsCalibration"] and ui_state.received_since_started("extrinsicsCalibration") and
                     str(calibration.calStatus) == "calibrated" and len(calibration.rpyCalib) == 3)
       height = float(calibration.height[0]) if calibration.height else float(HEIGHT_INIT[0])
       self._draw_path(rect, nav, height, calibrated)

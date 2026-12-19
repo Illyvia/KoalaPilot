@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import pairwise
 import math
 
 
@@ -155,7 +156,7 @@ def _nearest_route_position(position: Coordinate, bearing_deg: float,
   best_segment_index = 0
   best_position = route[0]
 
-  for index, (start, end) in enumerate(zip(route, route[1:], strict=False)):
+  for index, (start, end) in enumerate(pairwise(route)):
     start_relative = coordinate_to_car_frame(position, bearing_deg, start)
     end_relative = coordinate_to_car_frame(position, bearing_deg, end)
     delta_forward = end_relative.forward - start_relative.forward
@@ -190,7 +191,7 @@ def _resample_route(route: list[Coordinate], step_m: float = SHADOW_PATH_STEP_M)
     return tuple(route)
 
   resampled = [route[0]]
-  for start, end in zip(route, route[1:], strict=False):
+  for start, end in pairwise(route):
     segment_length = haversine_distance(start, end)
     distance = step_m
     while distance < segment_length:

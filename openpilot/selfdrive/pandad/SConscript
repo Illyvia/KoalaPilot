@@ -12,6 +12,6 @@ if arch != "Darwin":
 
   panda_env.Program('pandad', ['main.cc', 'pandad.cc', 'panda_safety.cc'], LIBS=[panda] + libs)
 
-  if GetOption('extras'):
+  if GetOption('extras') or any(t.startswith('openpilot/selfdrive/pandad/tests/') for t in COMMAND_LINE_TARGETS):
     panda_env.Program('tests/test_pandad_canprotocol', ['tests/test_pandad_canprotocol.cc'], LIBS=[panda] + libs)
     panda_env.Program('tests/test_koala_device', ['tests/test_koala_device.cc'], LIBS=[panda] + libs)

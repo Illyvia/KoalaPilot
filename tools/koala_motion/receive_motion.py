@@ -56,9 +56,9 @@ class SensorStats:
     arrival_rate = self.received / elapsed
     sample_rate = self.sample_intervals / self.sample_seconds if self.sample_seconds else 0
     age = f"{now - self.last_arrival:.2f}s ago" if self.last_arrival is not None else "waiting"
-    return (f"{arrival_rate:.1f} Hz received, {sample_rate:.1f} Hz timestamped, "
-            f"max gaps capture/arrival {self.max_sample_gap * 1000:.0f}/{self.max_arrival_gap * 1000:.0f} ms, "
-            f"max sample age {self.max_age * 1000:.1f} ms, sequence gaps {self.skipped}, "
+    return (f"{arrival_rate:.1f} Hz received, {sample_rate:.1f} Hz timestamped, " +
+            f"max gaps capture/arrival {self.max_sample_gap * 1000:.0f}/{self.max_arrival_gap * 1000:.0f} ms, " +
+            f"max sample age {self.max_age * 1000:.1f} ms, sequence gaps {self.skipped}, " +
             f"late/duplicate {self.older}, last {age}")
 
   def clear_window(self) -> None:
@@ -86,7 +86,7 @@ def receive(bind: str, port: int, output: Path, report_interval: float, key: byt
           stats = {sensor: SensorStats() for sensor in SENSORS}
           if stream is not None:
             print(f"Session {stream.session} from {stream.address[0]}", flush=True)
-        if received is not None:
+        if received is not None and stream is not None:
           sample = received.sample
           stats[sample["sensor"]].add(sample["sequence"], sample["timestamp"],
                                       received.arrival_ns / 1e9, received.aligned_ns / 1e9)

@@ -1,27 +1,14 @@
-"""Birds-eye view of the model's road, plan and leads: a 3D chase camera above and behind the car.
+"""Chase view of recorded model geometry and vehicles.
 
-The road is drawn by raylib through a camera matrix (birds_eye_math.view_params): for the ground pass the camera
-is raylib's modelview, so road fill, lane lines, edges, path, shadows and the ego's glow are plain 2D raylib
-shapes in meters (x forward, y right) that the GPU projects onto the ground plane. Their geometry is resampled
-onto one forward-distance grid, built once per model frame and replayed from cache; the camera moving (the
-speed zoom gliding) changes one matrix and rebuilds nothing. Cars are low-poly bodies whose few dozen vertices
-go through the same matrix on the CPU, drawn as flat-shaded fans in painter's order, so no depth buffer is used.
-Labels and the speed-limit sign are ordinary 2D drawing in pixels.
-
-The look is flat: a solid black background, no gradients, and panels (the lead label, the overlay card) drawn as
-glass: a smoked tint under a bright hairline rim (bem.GLASS_FILL / GLASS_RIM).
-
-Drawing cost: a frame issues O(ribbons) C calls, not O(vertices). Each road edge, lane line and the road fill is
-one single-coloured DrawTriangleStrip per valid run plus a few constant-alpha strips for its soft end (each line
-ends at its own distance, bem.line_rows). The path is a handful of constant-alpha strips that step through its
-soft end; only the per-row colour modes (experimental accel tint, rainbow, colour gradient) replay per-vertex
-quads, for the path alone. A car is one DrawTriangleFan per face that looks toward the camera (about ten).
+Road ribbons stay in meters in the cache. Project them with the same camera as
+the car meshes before drawing. The software renderer in openpilot 1.0 only
+applies affine transforms to 2D shapes, so it cannot do the perspective divide.
 """
 from collections.abc import Callable
 import ctypes
 from dataclasses import dataclass, field
 from functools import lru_cache
-from itertools import chain, repeat, starmap
+from itertools import starmap
 import math
 import operator
 import time
@@ -38,12 +25,7 @@ class _CColor(ctypes.Structure):
   _fields_ = [(channel, ctypes.c_ubyte) for channel in "rgba"]
 
 
-class _CMatrix(ctypes.Structure):
-  """raylib's Matrix: its 16 floats in memory order are the rows of the matrix as written on paper."""
-  _fields_ = [(f"m{i}", ctypes.c_float) for i in (0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15)]
-
-
-_raw = RawRaylib(_CMatrix)
+_raw = RawRaylib()
 
 
 EGO_FRONT = 1.5      # meters from the camera to the ego front bumper
@@ -281,11 +263,6 @@ def _color(rgb, alpha) -> rl.Color:
   return rl.Color(*_rgba(rgb, alpha))
 
 
-# ---- C-call lists -------------------------------------------------------------------------------
-# An op list is a ready-made list of raw raylib calls, (function, *args), replayed by _run. Strip and fan ops hold
-# their float32 points as a ctypes view of the array (which keeps it alive) and a prebuilt Color struct, so a
-# replay converts nothing.
-
 _call = getattr(operator, 'call', lambda function, *args: function(*args))
 
 
@@ -300,34 +277,22 @@ def _ccolor_cached(r: int, g: int, b: int, a: int) -> object:
   return _CColor(r, g, b, a)
 
 
-def _points(pts: np.ndarray):
-  arr = np.require(pts, dtype=np.float32, requirements=('C', 'W'))
-  return (ctypes.c_float * arr.size).from_buffer(arr), arr.shape[0]
-
-
 def _strip(pts: np.ndarray, rgba) -> tuple:
-  """One DrawTriangleStrip call: interleaved [L0, R0, L1, R1, ..] points in one colour."""
-  ptr, n = _points(pts)
-  return _raw.DrawTriangleStrip, ptr, n, _ccolor(rgba)
+  return _raw.DrawTriangleStrip, pts, _ccolor(rgba)
 
 
 def _fan(pts: np.ndarray, rgba) -> tuple:
-  """One DrawTriangleFan call: a convex polygon in one colour."""
-  ptr, n = _points(pts)
-  return _raw.DrawTriangleFan, ptr, n, _ccolor(rgba)
+  return _raw.DrawTriangleFan, pts, _ccolor(rgba)
 
 
 def _strips(points: np.ndarray, runs, colors) -> list:
-  """DrawTriangleStrip ops over row runs [(lo, hi)] of one ribbon's interleaved points (bem.strip_points), each in
-  its own colour. All share one buffer: each op's pointer is an offset into it, and the buffer itself rides along
-  as a trailing no-op entry so the pointers stay valid as long as the op list lives."""
-  if not runs:
-    return []
-  arr = np.require(points, dtype=np.float32, requirements=('C', 'W'))
-  base, vector2 = arr.ctypes.data, 2 * arr.itemsize
-  ops: list = [(_raw.DrawTriangleStrip, base + 2 * lo * vector2, 2 * (hi - lo), _ccolor(rgba)) for (lo, hi), rgba in zip(runs, colors, strict=True)]
-  ops.append((_keep, arr))
-  return ops
+  return [_strip(points[2 * lo:2 * hi], rgba) for (lo, hi), rgba in zip(runs, colors, strict=True)]
+
+
+def _draw_ground(ops, view: bem.ViewParams) -> None:
+  for draw, points, color in ops:
+    screen = bem.car_to_widget(points, None, view=view)
+    draw(screen.ctypes.data, len(screen), color)
 
 
 def _keep(*_args) -> None:
@@ -339,41 +304,24 @@ def _run(ops) -> None:
     any(starmap(_call, ops))  # every call returns None, so any() just drains the iterator in C
 
 
-# Per-vertex quads, kept for the path's per-row colour modes only. Each quad is color0, vertex0, vertex1, color1,
-# vertex2, vertex3, so a ribbon row fades along its length.
-Layer = list
-EMPTY: Layer = []
+Layer = tuple[np.ndarray, np.ndarray] | None
+EMPTY = None
 
 
-def _layer(cols, verts) -> Layer:
-  """Quads from per-quad colors (Q, 8) [r0, g0, b0, a0, r1, g1, b1, a1] and vertices (Q, 8) [x0, y0 .. x3, y3].
-
-  Built with C-level zips: no Python bytecode runs per vertex, here or in _emit."""
-  cols = np.asarray(cols, dtype=np.int32).reshape(-1, 8)
-  if not cols.shape[0]:
-    return []
-  c = cols.T.tolist()
-  v = np.asarray(verts, dtype=np.float64).reshape(-1, 8).T.tolist()
-  color, vertex = _raw.rlColor4ub, _raw.rlVertex2f
-
-  def calls(function, *columns):  # (function, *args) per quad; repeat() is endless, so not strict
-    return zip(repeat(function), *columns, strict=False)
-
-  quads = zip(calls(color, *c[:4]), calls(vertex, *v[0:2]), calls(vertex, *v[2:4]),
-              calls(color, *c[4:]), calls(vertex, *v[4:6]), calls(vertex, *v[6:8]), strict=True)
-  return list(chain.from_iterable(quads))
-
-
-def _emit(*layers: Layer) -> None:
-  """All quads of the given layers in one rlBegin/rlEnd, through the raw C functions (no binding wrappers)."""
-  if not any(layers):
+def _emit(layer: Layer, view: bem.ViewParams) -> None:
+  if layer is None:
     return
-  # Bind the 1x1 white texture the way raylib's own shapes do: a quad batch opened right after text would
-  # otherwise continue the font's draw call and sample its atlas.
+  colors, points = layer
+  screen = bem.car_to_widget(points.reshape(-1, 2), None, view=view).reshape(-1, 4, 2)
   _raw.rlSetTexture(_raw.rlGetTextureIdDefault())
   _raw.rlBegin(rl.RL_QUADS)
-  for layer in layers:
-    any(starmap(_call, layer))
+  for color, quad in zip(colors.tolist(), screen.tolist(), strict=True):
+    _raw.rlColor4ub(*color[:4])
+    _raw.rlVertex2f(*quad[0])
+    _raw.rlVertex2f(*quad[1])
+    _raw.rlColor4ub(*color[4:])
+    _raw.rlVertex2f(*quad[2])
+    _raw.rlVertex2f(*quad[3])
   _raw.rlEnd()
   _raw.rlSetTexture(0)
 
@@ -386,39 +334,7 @@ def _ribbon_quads(left: np.ndarray, right: np.ndarray, rows: np.ndarray, valid: 
   verts = np.concatenate((left[:-1], right[:-1], right[1:], left[1:]), axis=-1)
   keep = valid[:-1] & valid[1:] & ((rgba[:-1, 3] > 0) | (rgba[1:, 3] > 0))
   cols = np.concatenate((rgba[:-1], rgba[1:]), axis=-1)
-  return _layer(cols[keep], verts[keep])
-
-
-# ---- the ground pass ----------------------------------------------------------------------------
-
-def _matrix_array(matrix: _CMatrix) -> np.ndarray:
-  return np.frombuffer(matrix, dtype=np.float32).reshape(4, 4).astype(np.float64)
-
-
-def _begin_ground(view: bem.ViewParams) -> _CMatrix:
-  """Make raylib project the ground plane: until _end_ground, every 2D shape drawn (in meters, x forward, y right)
-  lands on the road as the camera sees it. Returns the modelview to restore.
-
-  raylib applies a pushed matrix to each vertex on the CPU as an affine transform, which cannot carry the
-  perspective divide, so the camera goes into the modelview (the GPU's matrix, as in raylib's own 3D mode) with
-  the caller's pushed transform folded in ahead of it, and the CPU transform is identity for the pass. With no
-  matrix pushed, rlgl's transform slot holds a copy of the modelview and is not applied, so it is left out."""
-  _raw.rlDrawRenderBatchActive()
-  saved = _raw.rlGetMatrixModelview()
-  modelview, outer = _matrix_array(saved), _matrix_array(_raw.rlGetMatrixTransform())
-  if np.allclose(outer, modelview):
-    outer = np.eye(4)
-  _raw.rlPushMatrix()
-  _raw.rlLoadIdentity()
-  camera = modelview @ outer @ bem.ground_matrix(view)
-  _raw.rlSetMatrixModelview(_CMatrix(*camera.astype(np.float32).ravel().tolist()))
-  return saved
-
-
-def _end_ground(saved: _CMatrix) -> None:
-  _raw.rlDrawRenderBatchActive()
-  _raw.rlSetMatrixModelview(saved)
-  _raw.rlPopMatrix()
+  return (cols[keep], verts[keep]) if keep.any() else None
 
 
 # ---- car bodies ---------------------------------------------------------------------------------
@@ -617,7 +533,7 @@ class BirdsEyeRenderer:
     engaged = experimental = allow = None
     if fresh('selfdriveState'):
       engaged = sm['selfdriveState'].enabled
-      experimental = sm['selfdriveState'].experimentalMode
+      experimental = sm['selfdriveState'].deprecated.experimentalMode
     if fresh('longitudinalPlan'):
       allow = sm['longitudinalPlan'].allowThrottle or not self.long_control
     lat_active = bool(fresh('carControl') and sm['carControl'].latActive)
@@ -711,27 +627,23 @@ class BirdsEyeRenderer:
     try:
       scene = self.scene
       leads = self._lead_poses(scene, view)
-      saved = _begin_ground(view)
-      try:
-        if scene.valid:
-          if scene.path is not None:
-            target = 1.0 if scene.allow_throttle else 0.0
-            self._throttle_blend += (target - self._throttle_blend) * 0.2
-            if abs(target - self._throttle_blend) < 0.01:  # settle, so the cached path stops being rebuilt
-              self._throttle_blend = target
-          road = self._road_draw(scene, reference)
-          _run(road.road)
-          _run(road.lines)
-          path = self._path_draw(scene, reference)
-          _run(path.strips)
-          _emit(path.quads)
-          _run(path.curve_edge)
-          _run(self._marks(scene, reference, path))
-        _run(self._lane_change_ghost(scene))
-        _run(self._shadows([pose for _, pose in leads]))
-        self._ego_ground()
-      finally:
-        _end_ground(saved)
+      if scene.valid:
+        if scene.path is not None:
+          target = 1.0 if scene.allow_throttle else 0.0
+          self._throttle_blend += (target - self._throttle_blend) * 0.2
+          if abs(target - self._throttle_blend) < 0.01:  # settle, so the cached path stops being rebuilt
+            self._throttle_blend = target
+        road = self._road_draw(scene, reference)
+        _draw_ground(road.road, view)
+        _draw_ground(road.lines, view)
+        path = self._path_draw(scene, reference)
+        _draw_ground(path.strips, view)
+        _emit(path.quads, view)
+        _draw_ground(path.curve_edge, view)
+        _draw_ground(self._marks(scene, reference, path), view)
+      _draw_ground(self._lane_change_ghost(scene), view)
+      _draw_ground(self._shadows([pose for _, pose in leads]), view)
+      self._ego_ground(view)
       if scene.valid:
         self._curve_label(scene, rect, view)
       self._leads(scene, rect, view, leads)
@@ -1187,9 +1099,9 @@ class BirdsEyeRenderer:
     return [_fan(bem.car_outline(x, y, heading, LEAD_LENGTH + 0.5, LEAD_WIDTH + 0.35, chamfer=0.55), (0, 0, 0, alpha))
             for x, y, heading in poses]
 
-  def _ego_ground(self) -> None:
+  def _ego_ground(self, view) -> None:
     """The ego's shadow, drawn on the road during the ground pass (meters)."""
-    _run(self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)]))
+    _draw_ground(self._shadows([(EGO_FRONT - EGO_LENGTH / 2, 0.0, 0.0)]), view)
 
   def _lane_change_ghost(self, scene) -> list:
     """Ground ops. While the model's lane change is pending or under way, an outline of the ego car one lane over

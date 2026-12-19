@@ -10,9 +10,8 @@ ground at x_max on the top edge, so with the two edge rays `pitch + fov / 2` and
   height = (x_max - x_min) / (cot(pitch - fov / 2) - cot(pitch + fov / 2))
   x      = x_min - height * cot(pitch + fov / 2)
 
-ViewParams.matrix maps (x, y, z, 1) to (X, Y, Z, W) with the pixel at (X / W, Y / W). The renderer hands the same
-matrix to raylib as its modelview, so road geometry stays in meters and the GPU projects it; car_to_widget is the
-CPU form for the few points that need pixels (car bodies, labels).
+ViewParams.matrix maps (x, y, z, 1) to (X, Y, Z, W) with the pixel at (X / W, Y / W).
+Use car_to_widget to project the road, car bodies and labels with the same perspective.
 """
 from dataclasses import dataclass, replace
 import math

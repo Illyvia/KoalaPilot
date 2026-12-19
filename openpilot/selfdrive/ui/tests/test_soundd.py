@@ -31,11 +31,11 @@ GearShifter = structs.CarState.GearShifter
 
 class TestSoundd(OpenpilotTestCase):
   def test_voice_prompt_alert_transitions(self):
-    assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.warningImmediate) == "take_over_immediately"
+    assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.warningImmediateSystem) == "take_over_immediately"
     assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.warningSoft) == "take_control"
     assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.engage) is None
     assert voice_prompt_for_alert(AudibleAlert.none, AudibleAlert.disengage) is None
-    assert voice_prompt_for_alert(AudibleAlert.warningImmediate, AudibleAlert.warningImmediate) is None
+    assert voice_prompt_for_alert(AudibleAlert.warningImmediateSystem, AudibleAlert.warningImmediateSystem) is None
 
   def test_voice_prompt_lane_change_transitions(self):
     assert voice_prompt_for_lane_change(LaneChangeState.preLaneChange, LaneChangeState.laneChangeStarting,
@@ -109,13 +109,13 @@ class TestSoundd(OpenpilotTestCase):
   def test_critical_tone_remains_mixed_with_takeover_speech(self):
     mixed_soundd = Soundd()
     mixed_soundd.current_volume = 1.0
-    mixed_soundd.update_alert(AudibleAlert.warningImmediate)
+    mixed_soundd.update_alert(AudibleAlert.warningImmediateSystem)
     mixed_soundd.update_voice_prompt("take_over_immediately")
     mixed = mixed_soundd.get_sound_data(4096)
 
     alert_soundd = Soundd()
     alert_soundd.current_volume = 1.0
-    alert_soundd.update_alert(AudibleAlert.warningImmediate)
+    alert_soundd.update_alert(AudibleAlert.warningImmediateSystem)
     alert_only = alert_soundd.get_sound_data(4096)
 
     voice_soundd = Soundd()

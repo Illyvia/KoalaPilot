@@ -33,7 +33,7 @@ class KoalaHardwareInfo:
   pico_variant: int
 
   @classmethod
-  def from_bytes(cls, data: bytes) -> KoalaHardwareInfo:
+  def from_bytes(cls, data: bytes | bytearray) -> KoalaHardwareInfo:
     if len(data) != _HARDWARE_RECORD.size:
       raise ValueError(f"invalid Koala hardware record length: {len(data)}")
 
@@ -98,16 +98,20 @@ def probe_koala_hardware(panda: Any) -> KoalaHardwareInfo | None:
   if panda.bootstub:
     return None
 
+  return probe_koala_handle(panda._handle)
+
+
+def probe_koala_handle(handle: Any) -> KoalaHardwareInfo | None:
   try:
-    # Panda currently exposes no generic vendor-read API.
-    raw = panda._handle.controlRead(
-      panda.REQUEST_IN,
+    raw = handle.controlRead(
+      0xC0,
       KOALA_USB_REQUEST,
       KOALA_HARDWARE_INFO_SELECTOR,
       0,
       KOALA_HARDWARE_INFO_LENGTH,
+      timeout=1000,
     )
-  except usb1.USBErrorPipe:
+  except usb1.USBErrorPipe:  # ty: ignore[missing-attribute]  # libusb1 generates error classes at import
     # A standard USB Panda stalls requests it does not implement.
     return None
 

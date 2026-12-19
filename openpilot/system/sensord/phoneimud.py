@@ -75,7 +75,10 @@ def parse_rotation(data: object) -> Rotation:
                  + a[2] * (b[0] * c[1] - b[1] * c[0]))
   if not math.isclose(determinant, 1.0, abs_tol=1e-3):
     raise ValueError("phone_to_device must preserve handedness")
-  return tuple(tuple(float(value) for value in row) for row in data)
+  def vector(row) -> Vector:
+    return float(row[0]), float(row[1]), float(row[2])
+
+  return vector(a), vector(b), vector(c)
 
 
 @dataclass(frozen=True)

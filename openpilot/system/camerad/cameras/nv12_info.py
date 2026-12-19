@@ -1,11 +1,17 @@
 # Python version of openpilot/system/camerad/cameras/nv12_info.h
 # Calculations from media/msm_media_info.h (VENUS_BUFFER_SIZE)
 
+from openpilot.common.hardware import PC
+
+
 def align(val: int, alignment: int) -> int:
   return ((val + alignment - 1) // alignment) * alignment
 
 def get_nv12_info(width: int, height: int) -> tuple[int, int, int, int]:
   """Returns (stride, y_height, uv_height, buffer_size) for NV12 frame dimensions."""
+  # VisionIpcServer.create_buffers publishes tightly packed desktop webcam frames.
+  if PC and (width, height) == (1280, 720):
+    return width, height, height // 2, width * height * 3 // 2
   stride = align(width, 128)
   y_height = align(height, 32)
   uv_height = align(height // 2, 16)

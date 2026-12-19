@@ -26,6 +26,7 @@ def test_passenger_can_search_and_replace_an_active_destination(mocker, monkeypa
   link = urlsplit(navigation.url)
   assert len(link.fragment) >= 32
   try:
+    assert link.hostname == "127.0.0.1"
     with_response = HTTPConnection(link.hostname, link.port, timeout=3)
     try:
       with_response.request("GET", "/")
@@ -44,7 +45,8 @@ def test_passenger_can_search_and_replace_an_active_destination(mocker, monkeypa
 
       assert post("/search", {"address": "100 Main Street"}, key="wrong")[0] == 401
       client.assert_not_called()
-      assert read_destination(trip, settings)[1] == "Previous address"
+      previous = read_destination(trip, settings)
+      assert previous is not None and previous[1] == "Previous address"
 
       status, results = post("/search", {"address": "100 Main Street"})
       assert status == 200 and results["matches"] == [{"address": address.address, "locality": address.locality}]

@@ -38,7 +38,7 @@ def main():
     else:
       print(f"Skipped {path}: checkerboard corners not found")
 
-  if len(image_points) < 10:
+  if size is None or len(image_points) < 10:
     parser.error(f"found the checkerboard in {len(image_points)} images; capture at least 10 distinct views")
 
   error, matrix, distortion, _, _ = cv.calibrateCamera(

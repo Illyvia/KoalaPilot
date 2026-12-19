@@ -89,7 +89,7 @@ class PassengerHandler(BaseHTTPRequestHandler):
     self.navigation = navigation
     super().__init__(request, client_address, server)
 
-  def log_message(self, message_format, *args):
+  def log_message(self, *args, **kwargs):
     # Request paths and destination entry are private.
     pass
 

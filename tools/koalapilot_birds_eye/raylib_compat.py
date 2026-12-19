@@ -54,9 +54,6 @@ def solid_gradient(color):
 class RawRaylib:
   """Call the same native raylib instance that owns the rendering context."""
 
-  def __init__(self, matrix_type):
-    self.matrix_type = matrix_type
-
   def __getattr__(self, name):
     return getattr(native, name)
 
@@ -71,16 +68,3 @@ class RawRaylib:
 
   def DrawTriangleFan(self, points, count, color):
     self._shape(native.DrawTriangleFan, points, count, color)
-
-  def _matrix(self, matrix):
-    return self.matrix_type.from_buffer_copy(native.ffi.buffer(native.ffi.addressof(matrix)))
-
-  def rlGetMatrixModelview(self):
-    return self._matrix(native.rlGetMatrixModelview())
-
-  def rlGetMatrixTransform(self):
-    return self._matrix(native.rlGetMatrixTransform())
-
-  def rlSetMatrixModelview(self, matrix):
-    c_matrix = native.ffi.new("Matrix *", tuple(getattr(matrix, field) for field, _ in matrix._fields_))
-    native.rlSetMatrixModelview(c_matrix[0])

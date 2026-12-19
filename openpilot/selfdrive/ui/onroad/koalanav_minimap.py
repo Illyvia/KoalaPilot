@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
+import io
+from itertools import pairwise
 import math
 import os
 import time
@@ -9,7 +11,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import pyray as rl
+import numpy as np
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.selfdrive.koalanav.planner import EARTH_RADIUS_M
@@ -135,20 +138,21 @@ class KoalaNavMiniMap:
     return self._texture is not None and self._anchor is not None
 
   def _rounded_texture(self, png: bytes) -> rl.Texture:
-    image = rl.load_image_from_memory(".png", png, len(png))
-    if not rl.is_image_valid(image):
-      raise RuntimeError("Mapbox mini-map PNG could not be decoded")
+    from PIL import Image, ImageDraw
 
-    radius = max(1, round(min(image.width, image.height) * 0.085))
-    mask = rl.gen_image_color(image.width, image.height, rl.BLACK)
-    rl.image_draw_rectangle(mask, radius, 0, image.width - 2 * radius, image.height, rl.WHITE)
-    rl.image_draw_rectangle(mask, 0, radius, image.width, image.height - 2 * radius, rl.WHITE)
-    for x, y in ((radius, radius), (image.width - radius - 1, radius),
-                 (radius, image.height - radius - 1), (image.width - radius - 1, image.height - radius - 1)):
-      rl.image_draw_circle(mask, x, y, radius, rl.WHITE)
-    rl.image_alpha_mask(image, mask)
-    rl.unload_image(mask)
-    return gui_app._load_texture_from_image(image)
+    with Image.open(io.BytesIO(png), formats=["PNG"]) as source:
+      if max(source.size) > MAP_REQUEST_SIZE * 2:
+        raise ValueError("Unexpected mini-map dimensions")
+      image = source.convert("RGBA")
+    radius = max(1, round(min(image.size) * 0.085))
+    mask = Image.new("L", image.size)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, image.width - 1, image.height - 1), radius, fill=255)
+    image.putalpha(mask)
+    pixels = np.array(image, dtype=np.uint8)
+    texture = rl.load_texture_from_image(rl.Image(pixels, image.width, image.height, 1, rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8))
+    rl.set_texture_filter(texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
+    rl.set_texture_wrap(texture, rl.TextureWrap.TEXTURE_WRAP_CLAMP)
+    return texture
 
   def _finish_download(self, now: float) -> None:
     if self._future is None or not self._future.done():
@@ -238,7 +242,7 @@ class KoalaNavMiniMap:
           maneuver_error = error
           maneuver_index = index
 
-    for start, end in zip(route_points, route_points[1:], strict=False):
+    for start, end in pairwise(route_points):
       rl.draw_line_ex(start, end, 7.0, MAP_ROUTE_COLOR)
     if nav.maneuverPointValid:
       self._draw_turn_arrow(route_points, maneuver_index)

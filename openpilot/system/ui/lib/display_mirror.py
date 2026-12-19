@@ -53,7 +53,12 @@ def mac(key, *parts):
 
 
 # Fixed 2048-bit SRP group from RFC 5054, using SHA-256 for this handshake.
-SRP_N = int("AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50E8083969EDB767B0CF6095179A163AB3661A05FBD5FAAAE82918A9962F0B93B855F97993EC975EEAA80D740ADBF4FF747359D041D5C33EA71D281E446B14773BCA97B43A23FB801676BD207A436C6481F1D2B9078717461A5B9D32E688F87748544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB694B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73", 16)
+SRP_N = int(
+  "AC6BDB41324A9A9BF166DE5E1389582FAF72B6651987EE07FC3192943DB56050A37329CBB4A099ED8193E0757767A13DD52312AB4B03310DCD7F48A9DA04FD50" +
+  "E8083969EDB767B0CF6095179A163AB3661A05FBD5FAAAE82918A9962F0B93B855F97993EC975EEAA80D740ADBF4FF747359D041D5C33EA71D281E446B14773B" +
+  "CA97B43A23FB801676BD207A436C6481F1D2B9078717461A5B9D32E688F87748544523B524B0D57D5EA77A2775D2ECFA032CFBDBF52FB3786160279004E57AE6" +
+  "AF874E7303CE53299CCC041C7BC308D82A5698F3A8D0C38271AE35F8E9DBFBB694B5C803D89F7AE435DE236D525F54759B65E372FCD68EF20FA7111F9E4AFF73", 16,
+)
 
 
 def srp_pad(value):
@@ -126,7 +131,7 @@ class PairedConnection:
 
 class DisplayMirror:
   def __init__(self, gui_app, host, port, key):
-    import pyray as rl
+    import raylib_nb as rl
     from PIL import Image
     from openpilot.system.ui.lib.application import MouseEvent, MousePos
 
@@ -190,22 +195,14 @@ class DisplayMirror:
     now = time.monotonic()
     if not self.connected.is_set() or now < self.next_frame or self.raw_frame.full():
       return
-    texture = self.app.frame_capture_texture
-    if texture is None:
-      return
+    # Snapshot the same bottom-up RGBA buffer that the 1.0 recorder uses before the next draw.
+    screen = self.rl.cpu.screen()
+    height, width = screen.shape[:2]
     self.next_frame = max(self.next_frame + FRAME_INTERVAL, now + FRAME_INTERVAL / 2)
-    self.rl.rl_draw_render_batch_active()
-    image = self.rl.load_image_from_texture(texture)
-    try:
-      if image.data == self.rl.ffi.NULL:
-        return
-      pixels = bytes(self.rl.ffi.buffer(image.data, image.width * image.height * 4))
-      self.frame_id = (self.frame_id + 1) & 0xffffffff
-      widget = self.app.get_active_widget()
-      self.recent_frames.append((self.frame_id, now, widget))
-      self.raw_frame.put_nowait((self.frame_id, widget is not None, image.width, image.height, pixels))
-    finally:
-      self.rl.unload_image(image)
+    self.frame_id = (self.frame_id + 1) & 0xffffffff
+    widget = self.app.get_active_widget()
+    self.recent_frames.append((self.frame_id, now, widget))
+    self.raw_frame.put_nowait((self.frame_id, widget is not None, width, height, screen.tobytes()))
 
   def encode(self):
     while not self.stop.is_set():

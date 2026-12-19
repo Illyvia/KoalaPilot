@@ -116,6 +116,12 @@ invalid_input:
 
 // Returns NV12 aligned (stride, y_height, uv_height, buffer_size) for the given frame dimensions.
 inline std::tuple<uint32_t, uint32_t, uint32_t, uint32_t> get_nv12_info(int width, int height) {
+#ifndef __COMMA_HARDWARE__
+  // Replay must match webcam VisionIPC and the packed 720p input to both desktop model warps.
+  if (width == 1280 && height == 720) {
+    return {1280, 720, 360, 1280 * 720 * 3 / 2};
+  }
+#endif
   const uint32_t stride = VENUS_Y_STRIDE(COLOR_FMT_NV12, width);
   const uint32_t y_height = VENUS_Y_SCANLINES(COLOR_FMT_NV12, height);
   const uint32_t uv_height = VENUS_UV_SCANLINES(COLOR_FMT_NV12, height);

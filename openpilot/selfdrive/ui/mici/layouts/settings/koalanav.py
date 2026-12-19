@@ -2,7 +2,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 import os
 
-import pyray as rl
+import raylib_nb as rl
 
 from openpilot.common.params import Params
 from openpilot.common.qrcode import make_texture
@@ -12,7 +12,7 @@ from openpilot.selfdrive.koalanav.passenger import PassengerNavigation, passenge
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import FontWeight, gui_app
+from openpilot.system.ui.lib.application import FontWeight, TextAlignment, gui_app
 from openpilot.system.ui.widgets.button import Button, ButtonStyle
 from openpilot.system.ui.widgets.label import Label, UnifiedLabel
 from openpilot.system.ui.widgets.nav_widget import NavWidget
@@ -27,6 +27,7 @@ class DestinationInput(BigInputDialog):
   def __init__(self, on_search: Callable[[str], None], text: str = ""):
     super().__init__("Type a place name or address", default_text=text, minimum_length=3, confirm_callback=on_search,
                      auto_return_to_letters=" ")
+    self._repeat_at = 0.0
 
   def _update_state(self):
     super()._update_state()
@@ -40,7 +41,11 @@ class DestinationInput(BigInputDialog):
       char = chr(key)
       if char.isprintable():
         text += char
-    if rl.is_key_pressed(rl.KeyboardKey.KEY_BACKSPACE) or rl.is_key_pressed_repeat(rl.KeyboardKey.KEY_BACKSPACE):
+    if rl.is_key_pressed(rl.KeyboardKey.KEY_BACKSPACE):
+      self._repeat_at = rl.get_time() + 0.5
+      text = text[:-1]
+    elif rl.is_key_down(rl.KeyboardKey.KEY_BACKSPACE) and rl.get_time() >= self._repeat_at:
+      self._repeat_at = rl.get_time() + 1 / self.BACKSPACE_RATE
       text = text[:-1]
     self._keyboard.set_text(text[:256])
 
@@ -51,20 +56,22 @@ class DestinationInput(BigInputDialog):
 class DestinationRow(Button):
   def __init__(self, match: AddressMatch, on_select: Callable[[], None]):
     super().__init__("", on_select)
-    alignment = rl.GuiTextAlignment.TEXT_ALIGN_LEFT
+    alignment = TextAlignment.LEFT
     self.selected = False
     self._address = Label(match.address, 24, FontWeight.SEMI_BOLD, alignment, elide_right=True)
     self._locality = Label(match.locality, 17, FontWeight.ROMAN, alignment,
                            text_color=rl.Color(181, 181, 186, 255), elide_right=True)
     self._has_locality = bool(match.locality)
 
-  def _render(self, rect):
+  def _render(self, _):
+    rect = self.rect
     if self.selected or self.is_pressed:
       rl.draw_rectangle_rounded(rect, 0.35, 10, rl.Color(44, 44, 46, 255))
 
     x, center_y = rect.x + 20, rect.y + rect.height / 2
     radio = rl.Vector2(x, center_y)
-    rl.draw_circle_lines_v(radio, 9, rl.WHITE if self.selected else rl.Color(154, 154, 160, 255))
+    rl.draw_circle_v(radio, 9, rl.WHITE if self.selected else rl.Color(154, 154, 160, 255))
+    rl.draw_circle_v(radio, 7, rl.Color(44, 44, 46, 255) if self.selected or self.is_pressed else rl.BLACK)
     if self.selected:
       rl.draw_circle_v(radio, 5, rl.WHITE)
 

@@ -8,8 +8,13 @@ import json
 import math
 from pathlib import Path
 import socket
+from typing import TYPE_CHECKING
 import time
 from uuid import UUID, uuid4
+
+
+if TYPE_CHECKING:
+  from openpilot.system.sensord.phone_imu_transport import UsbMotionSocket
 
 
 SENSORS = ("accelerometer", "gyroscope")
@@ -233,7 +238,7 @@ class ReceivedSample:
 
 
 class MotionReceiver:
-  def __init__(self, sock: socket.socket, key: bytes, clock_ns: Callable[[], int] | None = None):
+  def __init__(self, sock: "socket.socket | UsbMotionSocket", key: bytes, clock_ns: Callable[[], int] | None = None):
     self.sock = sock
     self.key = key
     self.clock_ns = clock_ns if clock_ns is not None else time.monotonic_ns

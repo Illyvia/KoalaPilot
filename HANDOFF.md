@@ -1,10 +1,21 @@
 # KoalaPilot continuation handoff
 
-Snapshot date: 2026-08-18
+## Current integration
 
-This file is the durable starting point for continuing Koala and KoalaPilot on
-another computer or in a new Codex task. Read this file, `KOALAPILOT.md`, and
-the sibling firmware documentation before changing code or hardware claims.
+The local branch `codex/koalapilot-1.0` merges the December 15, 2026
+openpilot v1.0 release (`8773a6b3f`) into the preserved KoalaPilot
+source (`d13e88eda`). Use [KOALAPILOT.md](KOALAPILOT.md) for the current
+build, compatibility and validation notes. The firmware checkout, native
+Ubuntu service, credentials and paired devices have independent state.
+Check those separately. The merge does not deploy a service or update a
+Koala board.
+
+## Historical handoff from August 18, 2026
+
+The remaining sections describe the older checkout. Their paths, branch
+names, launch commands, test results and verification gaps are historical.
+In particular, the old shadow-only description predates KoalaNav's gated
+model input. See the [current navigation behavior](openpilot/selfdrive/koalanav/README.md).
 
 ## Objective
 

@@ -74,7 +74,8 @@ def main() -> None:
   if not api_key or not voice_id:
     raise RuntimeError("ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID must be set")
 
-  ffmpeg = shutil.which("ffmpeg")
+  # The video-only FFmpeg in the openpilot environment lacks WAV output and loudnorm.
+  ffmpeg = shutil.which("ffmpeg", path="/usr/bin") or shutil.which("ffmpeg")
   if ffmpeg is None:
     raise RuntimeError("ffmpeg is required to create soundd-compatible WAV files")
 
