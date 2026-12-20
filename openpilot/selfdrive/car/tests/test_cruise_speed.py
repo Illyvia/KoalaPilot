@@ -149,5 +149,17 @@ class TestVCruiseHelper(OpenpilotTestCase):
       assert not self.v_cruise_helper.v_cruise_initialized
 
       self.enable(float(v_ego))
-      assert V_CRUISE_INITIAL <= self.v_cruise_helper.v_cruise_kph <= V_CRUISE_MAX
+      expected = min(max(round(v_ego * CV.MS_TO_KPH, 1), V_CRUISE_MIN), V_CRUISE_MAX)
+      assert self.v_cruise_helper.v_cruise_kph == expected
+      assert self.v_cruise_helper.v_cruise_cluster_kph == expected
       assert self.v_cruise_helper.v_cruise_initialized
+
+  def test_set_ignores_configured_initial_speed_and_resume_restores(self):
+    helper = self.v_cruise_helper
+    helper.initialize_v_cruise(car.CarState(vEgo=5.5), initial_speed=90)
+    assert helper.v_cruise_kph == 19.8
+    cs = car.CarState(vEgo=4., cruiseState={"available": True})
+    cs.buttonEvents = [ButtonEvent(type=ButtonType.accelCruise, pressed=False)]
+    helper.update_v_cruise(cs, enabled=False, is_metric=False)
+    helper.initialize_v_cruise(cs, initial_speed=90)
+    assert helper.v_cruise_kph == helper.v_cruise_cluster_kph == 19.8

@@ -130,6 +130,9 @@ class VCruiseHelper:
     if any(b.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for b in CS.buttonEvents) and self.v_cruise_initialized:
       self.v_cruise_kph = self.v_cruise_kph_last
     else:
-      self.v_cruise_kph = int(round(np.clip(max(CS.vEgo * CV.MS_TO_KPH, initial_speed), V_CRUISE_INITIAL, V_CRUISE_MAX)))
+      # KoalaPilot SET uses measured speed within the normal cruise limits.
+      # To restore the configured starting speed, swap the next two assignments.
+      # self.v_cruise_kph = int(round(np.clip(max(CS.vEgo * CV.MS_TO_KPH, initial_speed), V_CRUISE_INITIAL, V_CRUISE_MAX)))
+      self.v_cruise_kph = float(np.clip(round(CS.vEgo * CV.MS_TO_KPH, 1), V_CRUISE_MIN, V_CRUISE_MAX))
 
     self.v_cruise_cluster_kph = self.v_cruise_kph
